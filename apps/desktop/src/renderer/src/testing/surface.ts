@@ -255,6 +255,8 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
    * {@link releaseAt} carry it on.
    */
   holdDragFrom(from: Point2D, to: Point2D, modifiers?: Modifiers): void;
+  /** Moves the pointer, still held down, to glyph-local `to`. */
+  moveHeldTo(to: Point2D, modifiers?: Modifiers): void;
   /** Drags point `id` by `by` in glyph units, as the pointer does, and waits for the edit. */
   dragPoint(id: PointId, by: Point2D, modifiers?: Modifiers): Promise<void>;
   /** Starts dragging point `id` by `by` and holds it before release, so the edit is only previewed. */

@@ -1,5 +1,8 @@
 use super::*;
-use crate::{ContourId, LayerId, SourceId};
+use crate::{
+    Axis, ContourId, CreateSource, DesignLocation, Font, FontIntentSet, Glyph, GlyphId, LayerId,
+    MaterializeGlyphLayer, SetCornerRadius, SourceId,
+};
 
 const TOLERANCE: f64 = 1e-9;
 
@@ -165,13 +168,18 @@ fn sharpening_from_the_second_end_keeps_that_point() {
     assert!(contour_of(&layer).get_point(&id("p1")).is_none());
 }
 
-fn round_with_fresh_ids(layer: &mut GlyphLayer, point: &str, radius: f64) {
-    let fresh = CornerIds {
+fn fresh_ids() -> CornerIds {
+    CornerIds {
         control_in: id("fresh-in"),
         control_out: id("fresh-out"),
         end: id("fresh-end"),
-    };
-    layer.set_corner_radius(&id(point), radius, &fresh).unwrap();
+    }
+}
+
+fn round_with_fresh_ids(layer: &mut GlyphLayer, point: &str, radius: f64) {
+    layer
+        .set_corner_radius(&id(point), radius, &fresh_ids())
+        .unwrap();
 }
 
 #[test]
@@ -403,4 +411,170 @@ fn a_non_finite_radius_is_refused() {
         result,
         Err(CoreError::ContourEdit(ContourEditError::NonFiniteRadius(_)))
     ));
+}
+
+fn open_polyline(corners: &[(f64, f64)]) -> Contour {
+    let mut contour = Contour::with_id(ContourId::from_raw("c"));
+    for (index, &(x, y)) in corners.iter().enumerate() {
+        let point_id = id(&format!("p{index}"));
+        contour.push_point(Point::new(point_id, x, y, PointType::OnCurve, false));
+    }
+    contour
+}
+
+#[test]
+fn a_radius_below_the_smallest_setback_leaves_the_corner_sharp() {
+    let mut layer = layer_of(square());
+    let before = layer.clone();
+
+    round(&mut layer, "p1", 1e-8).unwrap();
+
+    assert_eq!(layer, before);
+    assert!(matches!(corner(&layer, "p1"), Corner::Sharp { .. }));
+}
+
+#[test]
+fn the_smallest_admissible_radius_round_trips_and_sharpens() {
+    let mut layer = layer_of(square());
+
+    round(&mut layer, "p1", MIN_SETBACK).unwrap();
+
+    let Corner::Round { geometry } = corner(&layer, "p1") else {
+        panic!("a fillet at the smallest setback is recognised");
+    };
+    assert!((geometry.radius - MIN_SETBACK).abs() < 1e-9);
+    assert_eq!(contour_of(&layer).len(), 7);
+
+    round_with_fresh_ids(&mut layer, "p1", 0.0);
+
+    assert_eq!(contour_of(&layer).len(), 4);
+    assert!(matches!(corner(&layer, "p1"), Corner::Sharp { .. }));
+    assert_near(position(&layer, "p1"), 100.0, 0.0);
+}
+
+#[test]
+fn shrinking_a_fillet_under_the_smallest_setback_sharpens_it() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", 10.0).unwrap();
+
+    round_with_fresh_ids(&mut layer, "p1", 1e-8);
+
+    assert_eq!(contour_of(&layer).len(), 4);
+    assert_near(position(&layer, "p1"), 100.0, 0.0);
+}
+
+#[test]
+fn edges_too_short_for_a_fillet_report_no_room_and_stay_sharp() {
+    let mut layer = layer_of(polygon(&[
+        (0.0, 0.0),
+        (1e-3, 0.0),
+        (1e-3, 1e-3),
+        (0.0, 1e-3),
+    ]));
+    assert_eq!(geometry(corner(&layer, "p1")).max_radius, 0.0);
+
+    round(&mut layer, "p1", 1.0).unwrap();
+
+    assert_eq!(contour_of(&layer).len(), 4);
+    assert!(matches!(corner(&layer, "p1"), Corner::Sharp { .. }));
+}
+
+#[test]
+fn a_reversed_tiny_handle_is_unsupported() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", MIN_SETBACK).unwrap();
+    let first_end = position(&layer, "p1");
+    let handle = position(&layer, "new-in");
+    let reversed = first_end + (first_end - handle);
+    layer
+        .contours_iter_mut()
+        .next()
+        .unwrap()
+        .get_point_at_mut(2)
+        .unwrap()
+        .set_position(reversed.x, reversed.y);
+
+    assert_eq!(corner(&layer, "p1"), Corner::Unsupported);
+    assert!(matches!(
+        layer.set_corner_radius(&id("p1"), 0.0, &fresh_ids()),
+        Err(CoreError::ContourEdit(ContourEditError::UnsupportedCorner(
+            _
+        )))
+    ));
+}
+
+#[test]
+fn an_open_contour_interior_corner_rounds_then_sharpens() {
+    let mut layer = layer_of(open_polyline(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)]));
+
+    round(&mut layer, "p1", 20.0).unwrap();
+
+    assert_eq!(contour_of(&layer).len(), 6);
+    assert!(!contour_of(&layer).is_closed());
+    let Corner::Round { geometry } = corner(&layer, "p1") else {
+        panic!("the interior corner rounds");
+    };
+    assert!((geometry.radius - 20.0).abs() < 1e-6);
+    assert_eq!(corner(&layer, "p0"), Corner::Unsupported);
+
+    round_with_fresh_ids(&mut layer, "p1", 0.0);
+
+    assert_eq!(contour_of(&layer).len(), 3);
+    assert_near(position(&layer, "p1"), 100.0, 0.0);
+}
+
+#[test]
+fn rounding_on_a_multi_master_glyph_is_refused_and_leaves_every_master_unchanged() {
+    let mut font = Font::new();
+    let default_source_id = font.default_source_id().unwrap();
+    let axis = Axis::weight();
+    let axis_id = axis.id();
+    font.add_axis(axis).unwrap();
+    let glyph_id = GlyphId::new();
+    let regular_id = LayerId::new();
+    let mut regular = GlyphLayer::with_width(regular_id, default_source_id, 500.0);
+    regular.add_contour(square());
+    let mut glyph = Glyph::with_id(glyph_id, "A");
+    glyph.set_layer(regular);
+    font.insert_glyph(glyph).unwrap();
+    let bold_source_id = SourceId::new();
+    font.apply_intents(&FontIntentSet::from(CreateSource {
+        source_id: bold_source_id,
+        name: "Bold".to_string(),
+        location: DesignLocation::from([(axis_id, 700.0)]),
+    }))
+    .unwrap();
+    let bold_id = LayerId::new();
+    font.apply_intents(&FontIntentSet::from(MaterializeGlyphLayer {
+        layer_id: bold_id,
+        glyph_id,
+        source_id: bold_source_id,
+        from_layer_id: regular_id,
+        values: font.layer(regular_id).unwrap().interpolation_values(),
+    }))
+    .unwrap();
+    let original = font.clone();
+
+    for layer_id in [regular_id, bold_id] {
+        let point_id = font
+            .layer(layer_id)
+            .unwrap()
+            .contours_iter()
+            .next()
+            .unwrap()
+            .points()[1]
+            .id();
+        let result = font.apply_intents(&FontIntentSet::from(SetCornerRadius {
+            layer_id,
+            point_id,
+            radius: 10.0,
+            ids: ids(),
+        }));
+
+        assert!(matches!(
+            result,
+            Err(CoreError::ContourEdit(ContourEditError::CornerNeedsOneMaster(id))) if id == glyph_id
+        ));
+        assert_eq!(font, original);
+    }
 }

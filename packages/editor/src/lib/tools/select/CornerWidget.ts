@@ -1,7 +1,7 @@
 import type { Point2D } from "@shift/geo";
 import { cornerAt } from "@shift/glyph-state";
 import type { CornerGeometry } from "@shift/wasm/protocol";
-import type { PointId } from "@shift/types";
+import type { ContourId, PointId } from "@shift/types";
 import type { Editor } from "../../editor/Editor";
 import type { Canvas } from "../../editor/rendering/Canvas";
 import { CanvasItem } from "../../editor/rendering/CanvasItem";
@@ -27,6 +27,7 @@ export interface CornerWidgetProps {
   readonly layer: GlyphLayer;
   readonly node: GlyphNode;
   readonly pointId: PointId;
+  readonly contourId: ContourId;
   readonly corner: CornerGeometry;
   /** Where the dot sits, in the node's units. */
   readonly center: LocalPoint;
@@ -81,6 +82,7 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
       layer,
       node: object.node,
       pointId: object.pointId,
+      contourId: object.contourId,
       corner: corner.geometry,
       center,
       screenCenter,
@@ -128,15 +130,39 @@ function restOffset(unitsPerPixel: number): number {
 /**
  * The radius a pointer at `pointer` asks for, measured from where the drag began.
  *
+ * @remarks
+ * The request is not limited here: shift-font clamps it to what the corner's
+ * edges allow, and {@link acceptedRadius} reads back what it kept.
+ *
  * @param corner - The corner as the gesture began.
  * @param pressed - Where the pointer went down, in the node's units.
  * @param pointer - Where the pointer is now, in the node's units.
- * @returns The radius, clamped to `[0, corner.maxRadius]`.
  */
-export function draggedRadius(corner: CornerGeometry, pressed: Point2D, pointer: Point2D): number {
+export function requestedRadius(
+  corner: CornerGeometry,
+  pressed: Point2D,
+  pointer: Point2D,
+): number {
   const along = (point: Point2D): number =>
     (point.x - corner.vertexX) * corner.bisectorX + (point.y - corner.vertexY) * corner.bisectorY;
-  const radius =
-    corner.radius + (along(pointer) - along(pressed)) * Math.sin(corner.interiorAngle / 2);
-  return Math.min(Math.max(radius, 0), corner.maxRadius);
+  return corner.radius + (along(pointer) - along(pressed)) * Math.sin(corner.interiorAngle / 2);
+}
+
+/**
+ * The radius shift-font kept for the corner at `pointId` in `layer`'s current
+ * geometry, or null when the point is no longer a recognised corner.
+ */
+export function acceptedRadius(
+  layer: GlyphLayer,
+  contourId: ContourId,
+  pointId: PointId,
+): number | null {
+  const contour = layer.geometryCell.peek().contour(contourId);
+  if (!contour) return null;
+
+  const index = contour.points.findIndex((point) => point.id === pointId);
+  const corner = cornerAt(contour, index);
+  if (corner.kind === "unsupported") return null;
+
+  return corner.geometry.radius;
 }

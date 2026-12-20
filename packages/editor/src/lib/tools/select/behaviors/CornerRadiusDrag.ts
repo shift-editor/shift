@@ -4,19 +4,24 @@ import type { CornerGeometry } from "@shift/wasm/protocol";
 import type { ToolContext } from "../../core/Behavior";
 import type { DragEvent, DragStartEvent } from "../../core/GestureDetector";
 import type { GlyphLayerEdit } from "../../../model/GlyphLayerEdit";
-import { draggedRadius, type CornerWidgetProps } from "../CornerWidget";
+import { acceptedRadius, requestedRadius, type CornerWidgetProps } from "../CornerWidget";
 import type { Select } from "../Select";
 import type { SelectBehavior, SelectState } from "../types";
 import type { GlyphNode } from "../../../../types/node";
 
+/** Radii closer than this are the same radius, once read back through shift-font. */
+const SAME_RADIUS = 1e-9;
+
 /** A radius gesture in flight: its edit, and the corner as the gesture began. */
 interface RadiusSession {
   readonly edit: GlyphLayerEdit;
+  readonly widget: CornerWidgetProps;
   readonly node: GlyphNode;
   readonly pointId: PointId;
   readonly ids: CornerIds;
   readonly corner: CornerGeometry;
   readonly pressed: Point2D;
+  /** The radius shift-font kept for the latest request. */
   radius: number;
 }
 
@@ -56,8 +61,9 @@ export class CornerRadiusDrag implements SelectBehavior {
     if (!session) return false;
 
     const pointer = ctx.editor.toLocal(session.node, event.coords.scene);
-    session.radius = draggedRadius(session.corner, session.pressed, pointer);
-    session.edit.setCornerRadius(session.pointId, session.radius, session.ids);
+    const requested = requestedRadius(session.corner, session.pressed, pointer);
+    session.edit.setCornerRadius(session.pointId, requested, session.ids);
+    session.radius = this.#keptRadius(session, requested);
     return true;
   }
 
@@ -92,6 +98,7 @@ export class CornerRadiusDrag implements SelectBehavior {
     this.#done = ctx.onCancel(() => edit.cancel());
     this.#session = {
       edit,
+      widget,
       node: widget.node,
       pointId: widget.pointId,
       ids: { controlIn: mintPointId(), controlOut: mintPointId(), end: mintPointId() },
@@ -102,9 +109,15 @@ export class CornerRadiusDrag implements SelectBehavior {
     ctx.setState({ type: "rounding" });
   }
 
+  /** The radius the previewed layer holds for the corner, which shift-font clamped. */
+  #keptRadius(session: RadiusSession, requested: number): number {
+    const { layer, contourId } = session.widget;
+    return acceptedRadius(layer, contourId, session.pointId) ?? requested;
+  }
+
   /** Commits the gesture, unless it ended where it began. */
   #settle(session: RadiusSession): void {
-    const unchanged = session.radius === session.corner.radius;
+    const unchanged = Math.abs(session.radius - session.corner.radius) < SAME_RADIUS;
     if (unchanged) {
       session.edit.cancel();
       return;

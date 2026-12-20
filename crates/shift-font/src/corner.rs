@@ -13,7 +13,9 @@
 //! setbacks `|V-T1|` and `|V-T2|` are equal within a scale-aware tolerance,
 //! and the cubic's controls match the canonical arc. Anything else (asymmetric
 //! rounding, edited handles, near-parallel or zero-length edges, reversals) is
-//! [`Corner::Unsupported`]: no widget, never a silent reshape.
+//! [`Corner::Unsupported`]: no widget, never a silent reshape. Rounding
+//! refuses what recognition would reject: a setback under [`MIN_SETBACK`]
+//! collapses to a sharp corner.
 //!
 //! For interior angle `α` and setback `d`, the radius is `r = d·tan(α/2)` and
 //! each handle is `h = (4r/3)·tan((π-α)/4)` long.
@@ -36,8 +38,13 @@ const MAX_SETBACK_SHARE: f64 = 0.98;
 /// An edge shorter than this has no direction.
 const MIN_EDGE_LENGTH: f64 = 1e-6;
 
+/// The smallest setback a fillet may have. Rounding collapses a smaller request
+/// to a sharp corner and recognition rejects a smaller fillet, so the two agree
+/// on what a fillet is.
+const MIN_SETBACK: f64 = 1e-3;
+
 /// How far a recognised fillet's points may sit from the canonical ones, per
-/// unit of its setback (never less than one unit of scale).
+/// unit of its setback.
 const RECOGNITION_TOLERANCE: f64 = 1e-4;
 
 /// What [`ContourShape::corner_at`] makes of one point.
@@ -223,10 +230,10 @@ impl ContourShape {
         let gap = last_end - first_end;
         let setback_in = gap.cross(travel_out) / turn;
         let setback_out = -gap.cross(travel_in) / turn;
-        if setback_in <= MIN_EDGE_LENGTH || setback_out <= MIN_EDGE_LENGTH {
+        if setback_in < MIN_SETBACK || setback_out < MIN_SETBACK {
             return None;
         }
-        let tolerance = RECOGNITION_TOLERANCE * setback_in.max(setback_out).max(1.0);
+        let tolerance = RECOGNITION_TOLERANCE * setback_in.max(setback_out);
         if (setback_in - setback_out).abs() > tolerance {
             return None;
         }
@@ -235,12 +242,15 @@ impl ContourShape {
         let frame = Frame::new(vertex, point_before, point_after)?;
         let radius = setback_in * frame.half_angle_tangent();
         let canonical = frame.fillet(radius);
-        let found = [
-            first_end,
-            self.position(control_in)?,
-            self.position(control_out)?,
-            last_end,
-        ];
+        let (handle_in, handle_out) = (self.position(control_in)?, self.position(control_out)?);
+
+        // Each handle must leave its end along the line's own direction.
+        if (handle_in - first_end).dot(travel_in) <= 0.0
+            || (last_end - handle_out).dot(travel_out) <= 0.0
+        {
+            return None;
+        }
+        let found = [first_end, handle_in, handle_out, last_end];
         let matches = canonical
             .iter()
             .zip(found)
@@ -315,9 +325,24 @@ impl Frame {
         libm::tan(self.interior_angle() / 2.0)
     }
 
+    /// The largest radius the edges allow, or zero when they are too short for
+    /// a fillet of at least [`MIN_SETBACK`].
     fn max_radius(&self) -> f64 {
         let setback = self.previous_length.min(self.next_length) * MAX_SETBACK_SHARE;
-        setback * self.half_angle_tangent()
+        match setback < MIN_SETBACK {
+            true => 0.0,
+            false => setback * self.half_angle_tangent(),
+        }
+    }
+
+    /// `radius` as the corner accepts it: clamped to the edges, and zero when
+    /// the setback would fall under [`MIN_SETBACK`].
+    fn admissible_radius(&self, radius: f64) -> f64 {
+        let radius = radius.clamp(0.0, self.max_radius());
+        match radius / self.half_angle_tangent() < MIN_SETBACK {
+            true => 0.0,
+            false => radius,
+        }
     }
 
     fn geometry(&self, radius: f64) -> CornerGeometry {
@@ -376,7 +401,8 @@ impl Contour {
 
     /// Rounds the corner at `point_id` to `radius`, or sharpens it at zero.
     ///
-    /// `radius` clamps to the corner's limit. A sharp corner's point becomes
+    /// `radius` clamps to the corner's limit, and a radius whose setback is under
+    /// [`MIN_SETBACK`] sharpens. A sharp corner's point becomes
     /// the fillet's first end and `ids` name the points added after it. A
     /// fillet moves its four points in place; at zero the three points other
     /// than `point_id` go and `point_id` returns to the vertex.
@@ -390,7 +416,7 @@ impl Contour {
         let site = ContourShape::of(self)
             .site(index)
             .ok_or_else(|| ContourEditError::UnsupportedCorner(point_id.clone()))?;
-        let radius = radius.clamp(0.0, site.frame.max_radius());
+        let radius = site.frame.admissible_radius(radius);
 
         match site.span {
             Span::Sharp(_) if radius <= 0.0 => {}

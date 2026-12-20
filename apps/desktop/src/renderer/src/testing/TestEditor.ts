@@ -873,6 +873,11 @@ export class TestEditor extends Editor implements EditorTestSurface {
     this.#holdDrag(this.#dragBetween(from, to, modifiers));
   }
 
+  moveHeldTo(to: Point2D, modifiers?: Modifiers): void {
+    const screen = this.localToScreen(to);
+    this.pointerMove(screen.x, screen.y, modifiers);
+  }
+
   async doubleClickAt(position: Point2D, modifiers?: Modifiers): Promise<void> {
     await this.clickLocal(position.x, position.y, modifiers);
     await this.clickLocal(position.x, position.y, modifiers);

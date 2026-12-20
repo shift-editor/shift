@@ -1,7 +1,7 @@
 //! Intents that edit one existing layer.
 
 use super::*;
-use crate::CornerIds;
+use crate::{ContourEditError, CornerIds};
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "pack", derive(pack::Pack))]
@@ -1057,6 +1057,7 @@ impl LayerIntent for SetCornerRadius {
             radius,
             ids,
         } = self;
+        font.require_single_master(*layer_id)?;
         font.edit_layer(*layer_id, |layer| {
             layer.set_corner_radius(point_id, *radius, ids)
         })
@@ -1241,6 +1242,21 @@ impl LayerIntent for ShiftSidebearing {
 }
 
 impl Font {
+    /// Refuses a layer whose glyph draws on more than one master.
+    ///
+    /// A corner radius changes a layer's topology, which would leave the
+    /// glyph's other masters incompatible with it.
+    fn require_single_master(&self, layer_id: LayerId) -> CoreResult<()> {
+        let glyph_id = self
+            .glyph_id_by_layer(layer_id)
+            .ok_or(CoreError::LayerNotFound(layer_id))?;
+        let glyph = self.require_glyph(glyph_id)?;
+        match self.masters_with_layers(glyph).count() > 1 {
+            true => Err(ContourEditError::CornerNeedsOneMaster(glyph_id).into()),
+            false => Ok(()),
+        }
+    }
+
     /// Runs `edit` on a layer and reindexes it against the layer as it was.
     fn edit_layer(
         &mut self,

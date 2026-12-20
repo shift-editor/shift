@@ -164,6 +164,29 @@ describe("dragging a corner's dot rounds the corner", () => {
     expect(editor.drawnOutline()).toEqual(before);
   });
 
+  it("keeps the same point ids from every preview frame through the commit", async () => {
+    await drawAndSelectCorner();
+    const widget = editor.cornerWidget()!;
+    const pulledBy = (along: number): Point2D => ({
+      x: widget.position.x + TOWARD_INSIDE.x * along,
+      y: widget.position.y + TOWARD_INSIDE.y * along,
+    });
+    const pointIds = (outline: Awaited<ReturnType<typeof editor.outline>>) =>
+      outline.flatMap((contour) => contour.points.map((point) => point.id));
+
+    editor.holdDragFrom(widget.position, pulledBy(10));
+    const firstFrame = pointIds(editor.drawnOutline());
+    expect(firstFrame).toHaveLength(7);
+
+    for (const along of [20, 35, 15]) {
+      editor.moveHeldTo(pulledBy(along));
+      expect(pointIds(editor.drawnOutline())).toEqual(firstFrame);
+    }
+    await editor.releaseAt(pulledBy(15));
+
+    expect(pointIds(await editor.outline())).toEqual(firstFrame);
+  });
+
   it("records nothing when the drag ends where it began", async () => {
     await drawAndSelectCorner();
     const sharp = await editor.outline();
@@ -194,6 +217,33 @@ describe("dragging a corner's dot rounds the corner", () => {
     editor.select([corner, other]);
 
     expect(editor.cornerWidget()).toBeNull();
+  });
+});
+
+describe("an open contour's interior corner", () => {
+  const OPEN = { points: [[100, 100], { x: 300, y: 100, name: "corner" }, [300, 300]] } as const;
+
+  it("rounds, then sharpens back to its three points", async () => {
+    const { corner } = await editor.draw({ contours: [OPEN] });
+    editor.select([corner]);
+
+    await dragRadiusTo(editor, 20);
+
+    expect(await editor.point(corner)).toBeNear({ x: 280, y: 100 });
+    expect(await pointTypes(editor)).toEqual([
+      "onCurve",
+      "onCurve",
+      "offCurve",
+      "offCurve",
+      "onCurve",
+      "onCurve",
+    ]);
+    expect(await editor.outline()).toMatchObject([{ closed: false }]);
+
+    await dragRadiusTo(editor, 0);
+
+    expect(await editor.point(corner)).toBeNear({ x: 300, y: 100 });
+    expect(await pointTypes(editor)).toEqual(["onCurve", "onCurve", "onCurve"]);
   });
 });
 
