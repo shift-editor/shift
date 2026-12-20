@@ -15,6 +15,7 @@ export {
   type ContourSegment,
   type SegmentedContourGeometry,
 } from "./segmentContour";
+export { cornerAt } from "./corner";
 export { erasedOutline } from "./openCorners";
 export { filledContoursContain } from "./filledContoursContain";
 export {

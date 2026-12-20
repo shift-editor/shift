@@ -1,0 +1,406 @@
+use super::*;
+use crate::{ContourId, LayerId, SourceId};
+
+const TOLERANCE: f64 = 1e-9;
+
+fn id(raw: &str) -> PointId {
+    PointId::from_raw(raw)
+}
+
+fn ids() -> CornerIds {
+    CornerIds {
+        control_in: id("new-in"),
+        control_out: id("new-out"),
+        end: id("new-end"),
+    }
+}
+
+/// A closed contour of on-curve points `p0`, `p1`, … at `corners`.
+fn polygon(corners: &[(f64, f64)]) -> Contour {
+    let mut contour = Contour::with_id(ContourId::from_raw("c"));
+    for (index, &(x, y)) in corners.iter().enumerate() {
+        let point_id = id(&format!("p{index}"));
+        contour.push_point(Point::new(point_id, x, y, PointType::OnCurve, false));
+    }
+    contour.close();
+    contour
+}
+
+fn square() -> Contour {
+    polygon(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)])
+}
+
+fn layer_of(contour: Contour) -> GlyphLayer {
+    let mut layer = GlyphLayer::with_width(LayerId::from_raw("l"), SourceId::from_raw("s"), 500.0);
+    layer.add_contour(contour);
+    layer
+}
+
+fn contour_of(layer: &GlyphLayer) -> &Contour {
+    layer.contours_iter().next().unwrap()
+}
+
+fn round(layer: &mut GlyphLayer, point: &str, radius: f64) -> CoreResult<()> {
+    layer.set_corner_radius(&id(point), radius, &ids())
+}
+
+fn corner(layer: &GlyphLayer, point: &str) -> Corner {
+    layer.corner_of(&id(point)).unwrap()
+}
+
+fn geometry(corner: Corner) -> CornerGeometry {
+    match corner {
+        Corner::Sharp { geometry } | Corner::Round { geometry } => geometry,
+        Corner::Unsupported => panic!("expected a supported corner"),
+    }
+}
+
+fn position(layer: &GlyphLayer, point: &str) -> KurboPoint {
+    contour_of(layer).get_point(&id(point)).unwrap().position()
+}
+
+fn assert_near(actual: KurboPoint, x: f64, y: f64) {
+    assert!(
+        (actual.x - x).abs() < 1e-6 && (actual.y - y).abs() < 1e-6,
+        "expected ({x}, {y}), got ({}, {})",
+        actual.x,
+        actual.y
+    );
+}
+
+#[test]
+fn sharp_right_angle_reports_its_vertex_bisector_and_limit() {
+    let layer = layer_of(square());
+
+    let Corner::Sharp { geometry } = corner(&layer, "p1") else {
+        panic!("a square's corner is sharp");
+    };
+
+    assert_eq!(geometry.radius, 0.0);
+    assert!((geometry.vertex_x - 100.0).abs() < TOLERANCE && geometry.vertex_y.abs() < TOLERANCE);
+    assert!((geometry.interior_angle - PI / 2.0).abs() < TOLERANCE);
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    assert!((geometry.bisector_x + diagonal).abs() < TOLERANCE);
+    assert!((geometry.bisector_y - diagonal).abs() < TOLERANCE);
+    assert!((geometry.max_radius - 100.0 * MAX_SETBACK_SHARE).abs() < TOLERANCE);
+}
+
+#[test]
+fn rounding_a_right_angle_places_the_arc_by_the_adr_math() {
+    let mut layer = layer_of(square());
+
+    round(&mut layer, "p1", 10.0).unwrap();
+
+    let handle = (4.0 * 10.0 / 3.0) * libm::tan(PI / 8.0);
+    assert_near(position(&layer, "p1"), 90.0, 0.0);
+    assert_near(position(&layer, "new-in"), 90.0 + handle, 0.0);
+    assert_near(position(&layer, "new-out"), 100.0, 10.0 - handle);
+    assert_near(position(&layer, "new-end"), 100.0, 10.0);
+    assert_eq!(contour_of(&layer).len(), 7);
+}
+
+#[test]
+fn rounded_corner_is_recognised_from_either_end_with_its_radius() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", 10.0).unwrap();
+
+    for end in ["p1", "new-end"] {
+        let Corner::Round { geometry } = corner(&layer, end) else {
+            panic!("{end} ends a fillet");
+        };
+        assert!((geometry.radius - 10.0).abs() < 1e-6);
+        assert!((geometry.vertex_x - 100.0).abs() < 1e-6 && geometry.vertex_y.abs() < 1e-6);
+    }
+    assert_eq!(corner(&layer, "new-in"), Corner::Unsupported);
+}
+
+#[test]
+fn fillet_resizes_in_place_without_new_points() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", 10.0).unwrap();
+
+    layer
+        .set_corner_radius(
+            &id("new-end"),
+            30.0,
+            &CornerIds {
+                control_in: id("other-a"),
+                control_out: id("other-b"),
+                end: id("other-c"),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(contour_of(&layer).len(), 7);
+    assert_near(position(&layer, "p1"), 70.0, 0.0);
+    assert_near(position(&layer, "new-end"), 100.0, 30.0);
+    let Corner::Round { geometry } = corner(&layer, "p1") else {
+        panic!("still a fillet");
+    };
+    assert!((geometry.radius - 30.0).abs() < 1e-6);
+}
+
+#[test]
+fn radius_zero_collapses_the_fillet_to_one_sharp_point() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", 10.0).unwrap();
+
+    round_with_fresh_ids(&mut layer, "p1", 0.0);
+
+    assert_eq!(contour_of(&layer).len(), 4);
+    assert_near(position(&layer, "p1"), 100.0, 0.0);
+    assert!(!contour_of(&layer).get_point(&id("p1")).unwrap().is_smooth());
+    assert!(matches!(corner(&layer, "p1"), Corner::Sharp { .. }));
+}
+
+#[test]
+fn sharpening_from_the_second_end_keeps_that_point() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", 10.0).unwrap();
+
+    round_with_fresh_ids(&mut layer, "new-end", 0.0);
+
+    assert_eq!(contour_of(&layer).len(), 4);
+    assert_near(position(&layer, "new-end"), 100.0, 0.0);
+    assert!(contour_of(&layer).get_point(&id("p1")).is_none());
+}
+
+fn round_with_fresh_ids(layer: &mut GlyphLayer, point: &str, radius: f64) {
+    let fresh = CornerIds {
+        control_in: id("fresh-in"),
+        control_out: id("fresh-out"),
+        end: id("fresh-end"),
+    };
+    layer.set_corner_radius(&id(point), radius, &fresh).unwrap();
+}
+
+#[test]
+fn radius_clamps_to_the_limit() {
+    let mut layer = layer_of(square());
+    let limit = geometry(corner(&layer, "p1")).max_radius;
+
+    round(&mut layer, "p1", 1_000.0).unwrap();
+
+    let Corner::Round { geometry } = corner(&layer, "p1") else {
+        panic!("clamped, not refused");
+    };
+    assert!((geometry.radius - limit).abs() < 1e-6);
+}
+
+#[test]
+fn negative_radius_clamps_to_sharp() {
+    let mut layer = layer_of(square());
+
+    round(&mut layer, "p1", -5.0).unwrap();
+
+    assert_eq!(contour_of(&layer).len(), 4);
+}
+
+#[test]
+fn acute_corner_round_trips() {
+    // A narrow wedge: the corner at the origin is about 28°.
+    let mut layer = layer_of(polygon(&[(0.0, 0.0), (200.0, 0.0), (200.0, 106.0)]));
+
+    round(&mut layer, "p0", 12.0).unwrap();
+
+    let Corner::Round { geometry } = corner(&layer, "p0") else {
+        panic!("recognised");
+    };
+    assert!((geometry.radius - 12.0).abs() < 1e-6);
+    assert!(geometry.interior_angle < PI / 4.0);
+}
+
+#[test]
+fn obtuse_corner_round_trips() {
+    let mut layer = layer_of(polygon(&[
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (160.0, 80.0),
+        (60.0, 140.0),
+    ]));
+
+    round(&mut layer, "p1", 20.0).unwrap();
+
+    let Corner::Round { geometry } = corner(&layer, "p1") else {
+        panic!("recognised");
+    };
+    assert!((geometry.radius - 20.0).abs() < 1e-6);
+    assert!(geometry.interior_angle > PI / 2.0);
+}
+
+#[test]
+fn concave_corner_rounds_into_the_notch() {
+    // An L: the corner at (50, 50) is the reflex one.
+    let mut layer = layer_of(polygon(&[
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (100.0, 50.0),
+        (50.0, 50.0),
+        (50.0, 100.0),
+        (0.0, 100.0),
+    ]));
+
+    round(&mut layer, "p3", 10.0).unwrap();
+
+    assert_near(position(&layer, "p3"), 60.0, 50.0);
+    assert_near(position(&layer, "new-end"), 50.0, 60.0);
+    let Corner::Round { geometry } = corner(&layer, "p3") else {
+        panic!("recognised");
+    };
+    assert!((geometry.radius - 10.0).abs() < 1e-6);
+    assert!((geometry.vertex_x - 50.0).abs() < 1e-6 && (geometry.vertex_y - 50.0).abs() < 1e-6);
+}
+
+#[test]
+fn corner_at_the_wrapping_end_of_a_closed_contour_rounds() {
+    let mut layer = layer_of(square());
+
+    round(&mut layer, "p3", 10.0).unwrap();
+
+    assert_eq!(contour_of(&layer).len(), 7);
+    assert!(matches!(corner(&layer, "p3"), Corner::Round { .. }));
+    assert!(matches!(corner(&layer, "p0"), Corner::Sharp { .. }));
+}
+
+#[test]
+fn asymmetric_rounding_is_unsupported() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", 10.0).unwrap();
+
+    layer
+        .require_contour_mut(&ContourId::from_raw("c"))
+        .unwrap()
+        .get_point_mut(&id("new-end"))
+        .unwrap()
+        .set_position(100.0, 14.0);
+
+    assert_eq!(corner(&layer, "p1"), Corner::Unsupported);
+    assert_eq!(corner(&layer, "new-end"), Corner::Unsupported);
+}
+
+#[test]
+fn hand_edited_handle_is_unsupported_and_refuses_to_reshape() {
+    let mut layer = layer_of(square());
+    round(&mut layer, "p1", 10.0).unwrap();
+    layer
+        .require_contour_mut(&ContourId::from_raw("c"))
+        .unwrap()
+        .get_point_mut(&id("new-in"))
+        .unwrap()
+        .set_position(97.0, 3.0);
+    let before = contour_of(&layer).clone();
+
+    let fresh = CornerIds {
+        control_in: id("fresh-in"),
+        control_out: id("fresh-out"),
+        end: id("fresh-end"),
+    };
+    let result = layer.set_corner_radius(&id("p1"), 20.0, &fresh);
+
+    assert!(matches!(
+        result,
+        Err(CoreError::ContourEdit(ContourEditError::UnsupportedCorner(
+            _
+        )))
+    ));
+    assert_eq!(contour_of(&layer), &before);
+}
+
+#[test]
+fn near_parallel_edges_are_unsupported() {
+    // Almost straight through (100, 0): a turn of about 0.03°.
+    let layer = layer_of(polygon(&[
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (200.0, 0.05),
+        (100.0, 80.0),
+    ]));
+
+    assert_eq!(corner(&layer, "p1"), Corner::Unsupported);
+}
+
+#[test]
+fn reversing_edges_are_unsupported() {
+    let layer = layer_of(polygon(&[
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (0.0, 0.0),
+        (0.0, 80.0),
+    ]));
+
+    assert_eq!(corner(&layer, "p1"), Corner::Unsupported);
+}
+
+#[test]
+fn zero_length_edges_are_unsupported() {
+    let layer = layer_of(polygon(&[
+        (0.0, 0.0),
+        (100.0, 0.0),
+        (100.0, 0.0),
+        (100.0, 100.0),
+    ]));
+
+    assert_eq!(corner(&layer, "p1"), Corner::Unsupported);
+    assert_eq!(corner(&layer, "p2"), Corner::Unsupported);
+}
+
+#[test]
+fn open_contour_ends_and_curve_neighbours_are_unsupported() {
+    let mut open = Contour::with_id(ContourId::from_raw("c"));
+    open.push_point(Point::new(id("p0"), 0.0, 0.0, PointType::OnCurve, false));
+    open.push_point(Point::new(id("p1"), 100.0, 0.0, PointType::OnCurve, false));
+    open.push_point(Point::new(
+        id("p2"),
+        100.0,
+        100.0,
+        PointType::OnCurve,
+        false,
+    ));
+    let layer = layer_of(open);
+
+    assert_eq!(corner(&layer, "p0"), Corner::Unsupported);
+    assert!(matches!(corner(&layer, "p1"), Corner::Sharp { .. }));
+    assert_eq!(corner(&layer, "p2"), Corner::Unsupported);
+
+    let mut curved = Contour::with_id(ContourId::from_raw("c"));
+    for (name, x, y, kind) in [
+        ("p0", 0.0, 0.0, PointType::OnCurve),
+        ("p1", 100.0, 0.0, PointType::OnCurve),
+        ("h1", 120.0, 30.0, PointType::OffCurve),
+        ("h2", 120.0, 70.0, PointType::OffCurve),
+        ("p2", 100.0, 100.0, PointType::OnCurve),
+    ] {
+        curved.push_point(Point::new(id(name), x, y, kind, false));
+    }
+    curved.close();
+
+    assert_eq!(corner(&layer_of(curved), "p1"), Corner::Unsupported);
+}
+
+#[test]
+fn reusing_a_point_id_is_refused_without_changing_the_layer() {
+    let mut layer = layer_of(square());
+    let before = contour_of(&layer).clone();
+    let clashing = CornerIds {
+        control_in: id("p0"),
+        control_out: id("b"),
+        end: id("c"),
+    };
+
+    let result = layer.set_corner_radius(&id("p1"), 10.0, &clashing);
+
+    assert!(matches!(result, Err(CoreError::DuplicatePointId(_))));
+    assert_eq!(contour_of(&layer), &before);
+}
+
+#[test]
+fn a_non_finite_radius_is_refused() {
+    let mut layer = layer_of(square());
+
+    let result = round(&mut layer, "p1", f64::NAN);
+
+    assert!(matches!(
+        result,
+        Err(CoreError::ContourEdit(ContourEditError::NonFiniteRadius(_)))
+    ));
+}

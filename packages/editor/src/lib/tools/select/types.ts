@@ -93,6 +93,8 @@ export interface BendDrag {
  * - `translating` -- dragging selected points.
  * - `resizing` -- dragging a bounding-box edge handle.
  * - `rotating` -- dragging a bounding-box corner to rotate.
+ * - `bending` -- dragging a curve segment.
+ * - `rounding` -- dragging a corner's radius dot.
  */
 export type SelectState =
   | { type: "idle" }
@@ -101,6 +103,7 @@ export type SelectState =
   | { type: "translating"; translate: TranslateDrag }
   | { type: "resizing"; resize: ResizeDrag }
   | { type: "rotating"; rotate: RotateDrag }
-  | { type: "bending"; bend: BendDrag };
+  | { type: "bending"; bend: BendDrag }
+  | { type: "rounding" };
 
 export type SelectBehavior<TTool = Select> = Behavior<SelectState, TTool>;

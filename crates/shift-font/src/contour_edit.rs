@@ -130,6 +130,12 @@ pub enum ContourEditError {
 
     #[error("contour {0} needs two on-curve points to close")]
     TooFewOnCurvePoints(ContourId),
+
+    #[error("point {0} is not a corner between two lines that can be rounded")]
+    UnsupportedCorner(PointId),
+
+    #[error("a corner radius is a number, not {0}")]
+    NonFiniteRadius(f64),
 }
 
 impl GlyphLayer {

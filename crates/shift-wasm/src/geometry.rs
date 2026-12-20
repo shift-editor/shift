@@ -1,9 +1,9 @@
-//! A contour's segments and bounds, its outline with open corners erased,
+//! A contour's segments and bounds, what a point is as a corner, its outline with open corners erased,
 //! and a component's placement as a matrix, as shift-font computes them.
 
 use pack::Pack;
-use shift_font::Contour;
-use shift_font::kurbo::{BezPath, PathEl};
+use shift_font::kurbo::{BezPath, PathEl, Point};
+use shift_font::{Contour, ContourShape, Corner};
 use shift_font::{
     DecomposedTransform, PointType, SegmentIndexIter, SegmentIndices, Transform, open_corners,
 };
@@ -19,6 +19,9 @@ pub trait Geometry {
     /// export erases them: `open_corners::erase_open_corners`. Absent when
     /// the contour has none.
     fn erased_outline(&self, contour: ContourPoints) -> Option<Outline>;
+    /// What the point at `index` is as a corner, and how far it may round:
+    /// `ContourShape::corner_at`. Unsupported for an index past the contour.
+    fn corner_at(&self, contour: ContourPoints, index: usize) -> Corner;
     /// A component placement's matrix: `DecomposedTransform::to_matrix`.
     fn compose_transform(&self, transform: DecomposedTransform) -> Transform;
     /// The placement a matrix makes: `DecomposedTransform::from_matrix`.
@@ -35,6 +38,10 @@ impl Geometry for GeometryRules {
 
     fn erased_outline(&self, contour: ContourPoints) -> Option<Outline> {
         open_corners::erase_open_corners(&contour.path()).map(|path| Outline::from(&path))
+    }
+
+    fn corner_at(&self, contour: ContourPoints, index: usize) -> Corner {
+        contour.shape().corner_at(index)
     }
 
     fn compose_transform(&self, transform: DecomposedTransform) -> Transform {
@@ -161,6 +168,19 @@ impl ContourPoints {
             contour.close();
         }
         BezPath::from(&contour)
+    }
+
+    /// The contour's types and positions, which is all corner recognition reads.
+    fn shape(&self) -> ContourShape {
+        ContourShape::new(
+            self.point_types.iter().copied(),
+            self.coordinates
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[x, y]| Point::new(x, y)),
+            self.closed,
+        )
     }
 
     fn geometry(&self) -> ContourGeometry {

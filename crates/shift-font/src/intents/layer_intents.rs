@@ -1,6 +1,7 @@
 //! Intents that edit one existing layer.
 
 use super::*;
+use crate::CornerIds;
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "pack", derive(pack::Pack))]
@@ -1025,6 +1026,39 @@ impl LayerIntent for SplitSegment {
         } = self;
         font.edit_layer(*layer_id, |layer| {
             layer.split_segment(start_id, end_id, *t, point_id.clone())
+        })
+    }
+}
+
+/// Rounds or sharpens a line–line corner: see [`GlyphLayer::set_corner_radius`].
+///
+/// The radius clamps to what the corner's edges allow, and zero restores the
+/// sharp corner. The caller mints `ids` for the points a sharp corner gains, so
+/// a gesture can replay this against the same base every frame and commit it.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "pack", derive(pack::Pack))]
+pub struct SetCornerRadius {
+    pub layer_id: LayerId,
+    /// The corner's point, or either end of its fillet.
+    pub point_id: PointId,
+    pub radius: f64,
+    pub ids: CornerIds,
+}
+
+impl LayerIntent for SetCornerRadius {
+    fn layer_id(&self) -> &LayerId {
+        &self.layer_id
+    }
+
+    fn apply(&self, font: &mut Font) -> CoreResult<()> {
+        let Self {
+            layer_id,
+            point_id,
+            radius,
+            ids,
+        } = self;
+        font.edit_layer(*layer_id, |layer| {
+            layer.set_corner_radius(point_id, *radius, ids)
         })
     }
 }
