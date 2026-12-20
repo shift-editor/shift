@@ -2,7 +2,7 @@ import { mintPointId, type CornerIds, type PointId } from "@shift/types";
 import type { Point2D } from "@shift/geo";
 import type { CornerGeometry } from "@shift/wasm/protocol";
 import type { ToolContext } from "../../core/Behavior";
-import type { DragEvent, DragStartEvent } from "../../core/GestureDetector";
+import type { ClickEvent, DragEvent, DragStartEvent } from "../../core/GestureDetector";
 import type { GlyphLayerEdit } from "../../../model/GlyphLayerEdit";
 import { acceptedRadius, requestedRadius, type CornerWidgetProps } from "../CornerWidget";
 import type { Select } from "../Select";
@@ -39,6 +39,13 @@ interface RadiusSession {
 export class CornerRadiusDrag implements SelectBehavior {
   #session: RadiusSession | null = null;
   #done: (() => void) | null = null;
+
+  /** A press on the dot that never became a drag is not a click on the canvas: it keeps the selection the dot belongs to. */
+  onClick(state: SelectState, ctx: ToolContext<SelectState, Select>, event: ClickEvent): boolean {
+    if (state.type !== "ready") return false;
+
+    return ctx.tool.cornerWidget.hit(event.coords) !== null;
+  }
 
   onDragStart(
     state: SelectState,

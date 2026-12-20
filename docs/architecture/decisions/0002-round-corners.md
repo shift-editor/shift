@@ -49,7 +49,8 @@ plus two controls), which matters for interpolation across masters.
    undo/redo, save/reopen recognition. Disabled when the glyph has more than
    one master.
 2. Limits: neighbouring fillets, degeneracy, edited-curve rejection, hit
-   priority and zoom.
+   priority and zoom. Also avoid the per-preview contour clone and second
+   recognition pass in `set_corner_radius` once large-contour dragging is measured.
 3. Multi-master: round corresponding corners in every master atomically, or
    refuse; never change topology in only one master.
 

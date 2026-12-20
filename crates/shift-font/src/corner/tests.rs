@@ -579,8 +579,9 @@ fn rounding_on_a_multi_master_glyph_is_refused_and_leaves_every_master_unchanged
     }
 }
 
-/// Rounds a square of `side` at `origin` to `radius` and checks the corner is
-/// either a recognised fillet that sharpens back, or left sharp.
+/// Rounds a square of `side` at `origin` to `radius` and checks a radius whose
+/// setback reaches [`MIN_SETBACK`] stays a recognised fillet that sharpens back,
+/// and a smaller one leaves the corner sharp.
 fn assert_boundary_round_trips(origin: f64, side: f64, radius: f64) {
     let mut layer = layer_of(polygon(&[
         (origin, origin),
@@ -591,10 +592,16 @@ fn assert_boundary_round_trips(origin: f64, side: f64, radius: f64) {
 
     round(&mut layer, "p1", radius).unwrap();
 
-    assert!(
-        !matches!(corner(&layer, "p1"), Corner::Unsupported),
-        "radius {radius} on side {side} at {origin} left an unrecognised corner"
-    );
+    match radius >= MIN_SETBACK {
+        true => assert!(
+            matches!(corner(&layer, "p1"), Corner::Round { .. }),
+            "radius {radius} on side {side} at {origin} did not stay a recognised fillet"
+        ),
+        false => assert!(
+            matches!(corner(&layer, "p1"), Corner::Sharp { .. }),
+            "radius {radius} on side {side} at {origin} did not stay sharp"
+        ),
+    }
     round_with_fresh_ids(&mut layer, "p1", 0.0);
 
     assert_eq!(contour_of(&layer).len(), 4);
