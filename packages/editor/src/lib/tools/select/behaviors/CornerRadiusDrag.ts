@@ -2,7 +2,12 @@ import { mintPointId, type CornerIds, type PointId } from "@shift/types";
 import type { Point2D } from "@shift/geo";
 import type { CornerGeometry } from "@shift/wasm/protocol";
 import type { ToolContext } from "../../core/Behavior";
-import type { ClickEvent, DragEvent, DragStartEvent } from "../../core/GestureDetector";
+import type {
+  ClickEvent,
+  DoubleClickEvent,
+  DragEvent,
+  DragStartEvent,
+} from "../../core/GestureDetector";
 import type { GlyphLayerEdit } from "../../../model/GlyphLayerEdit";
 import { acceptedRadius, requestedRadius, type CornerWidgetProps } from "../CornerWidget";
 import type { Select } from "../Select";
@@ -40,8 +45,26 @@ export class CornerRadiusDrag implements SelectBehavior {
   #session: RadiusSession | null = null;
   #done: (() => void) | null = null;
 
-  /** A press on the dot that never became a drag is not a click on the canvas: it keeps the selection the dot belongs to. */
+  /**
+   * A press on the dot that never became a drag is not a click on the canvas: it keeps the selection the dot belongs to.
+   *
+   * @remarks
+   * Shift is left to Selection. The widget hides while its hit area overlaps a point or handle, so
+   * nothing the dot covers is a point that Shift-click would need to reach.
+   */
   onClick(state: SelectState, ctx: ToolContext<SelectState, Select>, event: ClickEvent): boolean {
+    if (state.type !== "ready") return false;
+    if (event.shiftKey) return false;
+
+    return ctx.tool.cornerWidget.hit(event.coords) !== null;
+  }
+
+  /** The dot owns its double-clicks, so none reaches ToggleSmooth, SegmentDoubleClick or a node's handler through it. */
+  onDoubleClick(
+    state: SelectState,
+    ctx: ToolContext<SelectState, Select>,
+    event: DoubleClickEvent,
+  ): boolean {
     if (state.type !== "ready") return false;
 
     return ctx.tool.cornerWidget.hit(event.coords) !== null;
@@ -71,6 +94,10 @@ export class CornerRadiusDrag implements SelectBehavior {
     const requested = requestedRadius(session.corner, session.pressed, pointer);
     session.edit.setCornerRadius(session.pointId, requested, session.ids);
 
+    // shift-font keeps every radius it accepts recognisable as a fillet (its
+    // corner tests pin that), and nothing but this gesture edits the layer while
+    // it runs, so a null read-back is unreachable through editor input. Cancelling
+    // is the safe answer if it ever happens.
     const kept = this.#keptRadius(session);
     if (kept === null) {
       this.#abandon(ctx);

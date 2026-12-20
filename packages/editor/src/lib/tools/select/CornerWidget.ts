@@ -1,5 +1,6 @@
 import type { Point2D } from "@shift/geo";
-import { cornerAt } from "@shift/glyph-state";
+import { cornerAt, type Contour } from "@shift/glyph-state";
+import { SCREEN_HIT_RADIUS } from "../../editor/rendering/constants";
 import type { CornerGeometry } from "@shift/wasm/protocol";
 import type { ContourId, PointId } from "@shift/types";
 import type { Editor } from "../../editor/Editor";
@@ -21,6 +22,9 @@ export const CORNER_WIDGET_STYLE = {
   restOffsetPx: 16,
   widthPx: 1.25,
 } as const;
+
+/** How far inside two hit areas' touching distance still counts as separate, in screen pixels. */
+const OVERLAP_TOLERANCE_PX = 1e-3;
 
 /** The selected corner, its radius widget, and the layer it edits. */
 export interface CornerWidgetProps {
@@ -67,7 +71,8 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
     if (!layer || !editor.isEditingLayer(layer)) return null;
     if (editor.font.sourcesCell.value.length !== 1) return null;
 
-    const contour = layer.geometryCell.value.contour(object.contourId);
+    const geometry = layer.geometryCell.value;
+    const contour = geometry.contour(object.contourId);
     if (!contour) return null;
 
     const index = contour.points.findIndex((point) => point.id === object.pointId);
@@ -77,6 +82,8 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
     editor.camera.trackViewportTransform();
     const unitsPerPixel = Math.abs(editor.hitRadiusIn(object.node)) / editor.hitRadius;
     const center = widgetCenter(corner.geometry, unitsPerPixel);
+    if (hitAreaOverlapsPoint(geometry.contours, center, unitsPerPixel)) return null;
+
     const screenCenter = editor.sceneToScreen(editor.toScene(object.node, center));
     return {
       layer,
@@ -112,6 +119,27 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
       screen.strokeCircle(props.screenCenter, radiusPx, theme.segment.selectedColor, widthPx);
     });
   }
+}
+
+/**
+ * Whether the dot's hit area overlaps the hit area of any point or handle of
+ * `contour`, so a press there could not tell which of them it meant.
+ *
+ * @remarks
+ * Both areas are discs of the same screen radius, so they overlap when their
+ * centres are closer than twice that radius. The tolerance keeps the corner's own
+ * point, which sits exactly that far from a sharp corner's dot, from hiding it.
+ */
+function hitAreaOverlapsPoint(
+  contours: readonly Contour[],
+  center: LocalPoint,
+  unitsPerPixel: number,
+): boolean {
+  const separation = (CORNER_WIDGET_STYLE.hitRadiusPx + SCREEN_HIT_RADIUS) * unitsPerPixel;
+  const limit = separation - OVERLAP_TOLERANCE_PX * unitsPerPixel;
+  return contours.some((contour) =>
+    contour.points.some((point) => Math.hypot(point.x - center.x, point.y - center.y) < limit),
+  );
 }
 
 /** Where the dot sits for `corner`, in the node's units. */

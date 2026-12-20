@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { GlyphLayer, type GlyphLayerEdit } from "@shift/editor";
 import type { Point2D } from "@shift/geo";
 import { expectEdit } from "@/testing/expectEdit";
 import { rect } from "@/testing/fixtures";
@@ -146,7 +145,11 @@ describe("dragging a corner's dot rounds the corner", () => {
   });
 
   it("stops at the largest radius the edges allow", async () => {
-    await drawAndSelectCorner();
+    // Taller than the square, so the dot at the largest radius clears the far corners and stays visible.
+    const { corner } = await editor.draw({
+      contours: [rect(100, 100, 200, 400, { bottomRight: "corner" })],
+    });
+    editor.select([corner]);
 
     await dragRadiusTo(editor, 10_000);
 
@@ -260,53 +263,66 @@ describe("dragging a corner's dot rounds the corner", () => {
     expect(await editor.outline()).toEqual(before);
   });
 
-  // The editor refuses undo, redo and structural edits during a gesture and the
-  // engine sharpens a corner it cannot round, so no input reaches this branch.
-  // The test reaches it from inside the gesture instead: it moves the corner's
-  // point off its edge through the very edit the drag holds, so the next frame
-  // finds a layer shift-font no longer recognises.
-  it("puts the corner back, records nothing and lets the next gesture work when the held corner stops being recognised", async () => {
+  it("hides the dot while a point sits under it, and a click there selects that point", async () => {
+    const { corner, under } = await editor.draw({
+      contours: [
+        rect(100, 100, 200, 200, { bottomRight: "corner" }),
+        rect(289, 111, 10, 10, { bottomLeft: "under" }),
+      ],
+    });
+    editor.select([corner]);
+
+    expect(editor.cornerWidget()).toBeNull();
+
+    await editor.clickAt({ x: 289, y: 111 });
+
+    expect(editor.selectionIds()).toEqual([under]);
+  });
+
+  it("adds the point under the dot to the selection on shift-click", async () => {
+    const { corner, under } = await editor.draw({
+      contours: [
+        rect(100, 100, 200, 200, { bottomRight: "corner" }),
+        rect(289, 111, 10, 10, { bottomLeft: "under" }),
+      ],
+    });
+    editor.select([corner]);
+
+    await editor.clickAt({ x: 289, y: 111 }, { shiftKey: true });
+
+    expect(editor.selectionIds()).toEqual([corner, under]);
+  });
+
+  it("leaves the selection and the corner alone on shift-click of the dot", async () => {
     const { corner } = await drawAndSelectCorner();
-    await dragRadiusTo(editor, 20);
-    const rounded = await editor.outline();
-    const before = await previousOutline();
+    const sharp = await editor.outline();
     const widget = editor.cornerWidget()!;
 
-    // Hand the drag's own edit to the test, as a pass-through that changes nothing.
-    const edits: GlyphLayerEdit[] = [];
-    const beginEdit = GlyphLayer.prototype.beginEdit;
-    GlyphLayer.prototype.beginEdit = function (this: GlyphLayer) {
-      const edit = beginEdit.call(this);
-      edits.push(edit);
-      return edit;
-    };
+    await editor.clickAt(widget.position, { shiftKey: true });
 
-    try {
-      editor.holdDragFrom(widget.position, { x: widget.position.x - 5, y: widget.position.y + 5 });
-    } finally {
-      GlyphLayer.prototype.beginEdit = beginEdit;
-    }
-    expect(edits).toHaveLength(1);
-
-    edits[0]!.setPositions([{ kind: "point", id: corner, x: 280, y: 150 }]);
-    editor.moveHeldTo({ x: widget.position.x - 10, y: widget.position.y + 10 });
-
-    expect(editor.drawnOutline()).toEqual(rounded);
-
-    await editor.releaseAt({ x: widget.position.x - 10, y: widget.position.y + 10 });
-
-    expect(await editor.outline()).toEqual(rounded);
-    expect(editor.drawnOutline()).toEqual(rounded);
     expect(editor.selectionIds()).toEqual([corner]);
-    expect(editor.cornerWidget()).toMatchObject({ radius: expect.closeTo(20, 6) });
+    expect(editor.cornerWidget()).toMatchObject({ radius: 0 });
+    expect(await editor.outline()).toEqual(sharp);
+  });
 
-    await dragRadiusTo(editor, 30);
-    expect(editor.cornerWidget()).toMatchObject({ radius: expect.closeTo(30, 6) });
+  it("changes nothing when the dot is double-clicked", async () => {
+    const { corner } = await drawAndSelectCorner();
+    const sharp = await editor.outline();
+    const widget = editor.cornerWidget()!;
 
-    await editor.undo();
-    expect(await editor.outline()).toEqual(rounded);
-    await editor.undo();
-    expect(await editor.outline()).toEqual(before);
+    await editor.doubleClickAt(widget.position);
+
+    expect(editor.selectionIds()).toEqual([corner]);
+    expect(await editor.outline()).toEqual(sharp);
+    expect(await editor.point(corner)).toMatchObject({ smooth: false });
+  });
+
+  it("still toggles smooth when the corner point itself is double-clicked", async () => {
+    const { corner } = await drawAndSelectCorner();
+
+    await editor.doubleClickAt({ x: 300, y: 100 });
+
+    expect(await editor.point(corner)).toMatchObject({ smooth: true });
   });
 
   it("shows no dot for a corner that was reshaped by hand", async () => {

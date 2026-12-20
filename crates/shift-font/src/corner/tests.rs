@@ -628,3 +628,41 @@ fn radii_at_the_setback_boundary_stay_recognisable_on_any_square() {
         }
     }
 }
+
+/// The select tool's radius gesture relies on this: a radius `set_corner_radius`
+/// accepts is read back as a fillet, never as a corner it no longer recognises.
+#[test]
+fn accepted_radii_read_back_as_round_or_sharp_across_angles_and_scales() {
+    for degrees in [15.0_f64, 30.0, 60.0, 90.0, 120.0, 150.0, 170.0] {
+        let angle = degrees.to_radians();
+        for scale in [1.0, 10.0, 1e3, 1e4] {
+            for fraction in [0.0, 1e-4, 0.01, 0.1, 0.5, 0.9, 1.0, 2.0] {
+                let arm = 100.0 * scale;
+                let mut layer = layer_of(polygon(&[
+                    (0.0, 0.0),
+                    (arm, 0.0),
+                    (arm * angle.cos(), arm * angle.sin()),
+                ]));
+                let limit = geometry(corner(&layer, "p0")).max_radius;
+                let radius = limit * fraction;
+
+                round(&mut layer, "p0", radius).unwrap();
+
+                let setback = radius.min(limit) / (angle / 2.0).tan();
+                match corner(&layer, "p0") {
+                    Corner::Round { geometry } => {
+                        assert!(geometry.radius <= limit + 1e-6 * scale);
+                        assert!(setback >= MIN_SETBACK * 0.999);
+                    }
+                    Corner::Sharp { .. } => assert!(
+                        setback < MIN_SETBACK * 1.001,
+                        "{degrees}° at scale {scale}: radius {radius} (setback {setback}) read back sharp"
+                    ),
+                    Corner::Unsupported => panic!(
+                        "{degrees}° at scale {scale}: radius {radius} left a corner no longer recognised"
+                    ),
+                }
+            }
+        }
+    }
+}
