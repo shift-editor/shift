@@ -43,6 +43,10 @@ const MIN_EDGE_LENGTH: f64 = 1e-6;
 /// on what a fillet is.
 const MIN_SETBACK: f64 = 1e-3;
 
+/// The share of [`MIN_SETBACK`] recognition forgives, for the error of
+/// rebuilding a setback from the fillet's points.
+const SETBACK_SLACK: f64 = 1e-6;
+
 /// How far a recognised fillet's points may sit from the canonical ones, per
 /// unit of its setback.
 const RECOGNITION_TOLERANCE: f64 = 1e-4;
@@ -230,7 +234,10 @@ impl ContourShape {
         let gap = last_end - first_end;
         let setback_in = gap.cross(travel_out) / turn;
         let setback_out = -gap.cross(travel_in) / turn;
-        if setback_in < MIN_SETBACK || setback_out < MIN_SETBACK {
+        // Rebuilding a setback from points loses a few ulps, so a fillet that
+        // generation admitted at exactly `MIN_SETBACK` must still pass.
+        let floor = MIN_SETBACK * (1.0 - SETBACK_SLACK);
+        if setback_in < floor || setback_out < floor {
             return None;
         }
         let tolerance = RECOGNITION_TOLERANCE * setback_in.max(setback_out);
@@ -407,6 +414,25 @@ impl Contour {
     /// fillet moves its four points in place; at zero the three points other
     /// than `point_id` go and `point_id` returns to the vertex.
     fn set_corner_radius(
+        &mut self,
+        point_id: &PointId,
+        radius: f64,
+        ids: &CornerIds,
+    ) -> CoreResult<()> {
+        let mut trial = self.clone();
+        trial.apply_corner_radius(point_id, radius, ids)?;
+        if !matches!(trial.corner_of(point_id), Corner::Unsupported) {
+            *self = trial;
+            return Ok(());
+        }
+
+        // The fillet would not be recognised again, so it could never be
+        // resized or sharpened: leave the corner sharp instead.
+        self.apply_corner_radius(point_id, 0.0, ids)
+    }
+
+    /// Rewrites the corner at `radius` without checking the result reads back.
+    fn apply_corner_radius(
         &mut self,
         point_id: &PointId,
         radius: f64,

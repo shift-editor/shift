@@ -63,7 +63,14 @@ export class CornerRadiusDrag implements SelectBehavior {
     const pointer = ctx.editor.toLocal(session.node, event.coords.scene);
     const requested = requestedRadius(session.corner, session.pressed, pointer);
     session.edit.setCornerRadius(session.pointId, requested, session.ids);
-    session.radius = this.#keptRadius(session, requested);
+
+    const kept = this.#keptRadius(session);
+    if (kept === null) {
+      this.#abandon(ctx);
+      return true;
+    }
+
+    session.radius = kept;
     return true;
   }
 
@@ -109,10 +116,18 @@ export class CornerRadiusDrag implements SelectBehavior {
     ctx.setState({ type: "rounding" });
   }
 
-  /** The radius the previewed layer holds for the corner, which shift-font clamped. */
-  #keptRadius(session: RadiusSession, requested: number): number {
+  /** The radius the previewed layer holds for the corner, which shift-font clamped, or null when it no longer reads as a corner. */
+  #keptRadius(session: RadiusSession): number | null {
     const { layer, contourId } = session.widget;
-    return acceptedRadius(layer, contourId, session.pointId) ?? requested;
+    return acceptedRadius(layer, contourId, session.pointId);
+  }
+
+  /** Drops the gesture and its preview, for a corner shift-font no longer recognises. */
+  #abandon(ctx: ToolContext<SelectState, Select>): void {
+    this.#session?.edit.cancel();
+    if (this.#done) this.#done();
+    this.#cleanup();
+    ctx.setState({ type: "ready" });
   }
 
   /** Commits the gesture, unless it ended where it began. */

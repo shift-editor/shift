@@ -200,6 +200,15 @@ describe("dragging a corner's dot rounds the corner", () => {
     expect(await editor.outline()).toEqual(sharp);
   });
 
+  it("keeps the corner sharp and recorded as unchanged when the drag asks for less than the smallest fillet", async () => {
+    await drawAndSelectCorner();
+    const sharp = await editor.outline();
+
+    await dragRadiusTo(editor, 1e-6);
+
+    expect(await editor.outline()).toEqual(sharp);
+  });
+
   it("shows no dot for a corner that was reshaped by hand", async () => {
     const { corner } = await drawAndSelectCorner();
     await dragRadiusTo(editor, 20);

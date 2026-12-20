@@ -578,3 +578,46 @@ fn rounding_on_a_multi_master_glyph_is_refused_and_leaves_every_master_unchanged
         assert_eq!(font, original);
     }
 }
+
+/// Rounds a square of `side` at `origin` to `radius` and checks the corner is
+/// either a recognised fillet that sharpens back, or left sharp.
+fn assert_boundary_round_trips(origin: f64, side: f64, radius: f64) {
+    let mut layer = layer_of(polygon(&[
+        (origin, origin),
+        (origin + side, origin),
+        (origin + side, origin + side),
+        (origin, origin + side),
+    ]));
+
+    round(&mut layer, "p1", radius).unwrap();
+
+    assert!(
+        !matches!(corner(&layer, "p1"), Corner::Unsupported),
+        "radius {radius} on side {side} at {origin} left an unrecognised corner"
+    );
+    round_with_fresh_ids(&mut layer, "p1", 0.0);
+
+    assert_eq!(contour_of(&layer).len(), 4);
+    assert!(matches!(corner(&layer, "p1"), Corner::Sharp { .. }));
+}
+
+#[test]
+fn radii_at_the_setback_boundary_stay_recognisable_on_any_square() {
+    let above = MIN_SETBACK * (1.0 + f64::EPSILON);
+    for radius in [
+        MIN_SETBACK,
+        above,
+        MIN_SETBACK * 1.000001,
+        MIN_SETBACK * 0.999999,
+    ] {
+        for (origin, side) in [
+            (0.0, 10.0),
+            (12345.678, 10.0),
+            (-987.65, 10.0),
+            (0.0, 1e4),
+            (5e3, 1e4),
+        ] {
+            assert_boundary_round_trips(origin, side, radius);
+        }
+    }
+}
