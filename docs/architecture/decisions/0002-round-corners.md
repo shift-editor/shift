@@ -49,8 +49,12 @@ plus two controls), which matters for interpolation across masters.
    undo/redo, save/reopen recognition. Disabled when the glyph has more than
    one master.
 2. Limits: neighbouring fillets, degeneracy, edited-curve rejection, hit
-   priority and zoom. Also avoid the per-preview contour clone and second
-   recognition pass in `set_corner_radius` once large-contour dragging is measured.
+   priority and zoom. Neighbouring fillets share an edge budget because an edge
+   is measured to the neighbour's fillet end. The dot hides over a point only at
+   rest, where it first moves to the largest clear offset along the bisector.
+   Measured on a 2000-point contour, one `set_corner_radius` frame takes 0.06 ms
+   on average (0.17 ms at worst) in release and 0.3 ms (1 ms) in debug, far under
+   the 4 ms budget, so the per-preview contour clone and second recognition pass stay.
 3. Multi-master: round corresponding corners in every master atomically, or
    refuse; never change topology in only one master.
 

@@ -666,3 +666,102 @@ fn accepted_radii_read_back_as_round_or_sharp_across_angles_and_scales() {
         }
     }
 }
+
+fn rounded_pair(first: f64, second: f64) -> GlyphLayer {
+    let mut layer = layer_of(square());
+    let first_ids = CornerIds {
+        control_in: id("a-in"),
+        control_out: id("a-out"),
+        end: id("a-end"),
+    };
+    let second_ids = CornerIds {
+        control_in: id("b-in"),
+        control_out: id("b-out"),
+        end: id("b-end"),
+    };
+    layer
+        .set_corner_radius(&id("p0"), first, &first_ids)
+        .unwrap();
+    layer
+        .set_corner_radius(&id("p1"), second, &second_ids)
+        .unwrap();
+    layer
+}
+
+/// The bottom edge's straight span: from the first fillet's far end to the second's near end.
+fn straight_span(layer: &GlyphLayer) -> f64 {
+    let first_far = position(layer, "a-end");
+    let second_near = position(layer, "p1");
+    second_near.x - first_far.x
+}
+
+#[test]
+fn adjacent_fillets_never_overlap_on_their_shared_edge() {
+    let layer = rounded_pair(1_000.0, 1_000.0);
+
+    assert!(straight_span(&layer) > 0.0, "{}", straight_span(&layer));
+    assert!(matches!(corner(&layer, "p0"), Corner::Round { .. }));
+    assert!(matches!(corner(&layer, "p1"), Corner::Round { .. }));
+}
+
+#[test]
+fn growing_a_fillet_stops_at_its_neighbour() {
+    let layer = rounded_pair(60.0, 1_000.0);
+
+    let limit = geometry(corner(&layer, "p1")).radius;
+
+    assert!((limit - 40.0 * MAX_SETBACK_SHARE).abs() < 1e-6, "{limit}");
+    assert!(straight_span(&layer) > 0.0);
+}
+
+#[test]
+fn sharpening_a_fillet_frees_its_neighbours_budget() {
+    let mut layer = rounded_pair(60.0, 0.0);
+    let before = geometry(corner(&layer, "p1")).max_radius;
+
+    round(&mut layer, "p0", 0.0).unwrap();
+    let after = geometry(corner(&layer, "p1")).max_radius;
+
+    assert!(after > before);
+    assert!((after - 100.0 * MAX_SETBACK_SHARE).abs() < 1e-6, "{after}");
+}
+
+/// A closed polygon of `count` corners on a circle of radius `scale`.
+fn large_polygon(count: usize, scale: f64) -> Contour {
+    let corners: Vec<(f64, f64)> = (0..count)
+        .map(|step| {
+            let angle = 2.0 * PI * step as f64 / count as f64;
+            (scale * libm::cos(angle), scale * libm::sin(angle))
+        })
+        .collect();
+    polygon(&corners)
+}
+
+/// Prints how long one preview frame of a dot drag takes on a 2000-point contour.
+///
+/// A gesture replays each request on the layer it began with, so every frame
+/// starts from a fresh copy of it. Timing varies by machine, so this is run by hand:
+/// `cargo test -p shift-font --release corner_drag_frame_time -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing report, run by hand"]
+fn corner_drag_frame_time_on_a_large_contour() {
+    const FRAMES: u32 = 200;
+    let base = layer_of(large_polygon(2_000, 5_000.0));
+    let spacing = 2.0 * PI * 5_000.0 / 2_000.0;
+    let mut slowest = std::time::Duration::ZERO;
+    let mut total = std::time::Duration::ZERO;
+    for frame in 0..FRAMES {
+        let radius = 0.01 * spacing * f64::from(frame % 50 + 1);
+        let mut layer = base.clone();
+        let before = std::time::Instant::now();
+        round(&mut layer, "p1000", radius).unwrap();
+        let took = before.elapsed();
+        total += took;
+        slowest = slowest.max(took);
+    }
+    println!(
+        "set_corner_radius on 2000 points: mean {:?}, slowest {:?}",
+        total / FRAMES,
+        slowest
+    );
+}

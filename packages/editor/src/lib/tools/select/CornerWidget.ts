@@ -26,6 +26,9 @@ export const CORNER_WIDGET_STYLE = {
 /** How far inside two hit areas' touching distance still counts as separate, in screen pixels. */
 const OVERLAP_TOLERANCE_PX = 1e-3;
 
+/** The most offsets tried when looking for a spot for the dot clear of every point. */
+const MAX_OFFSET_STEPS = 256;
+
 /** The selected corner, its radius widget, and the layer it edits. */
 export interface CornerWidgetProps {
   readonly layer: GlyphLayer;
@@ -35,6 +38,8 @@ export interface CornerWidgetProps {
   readonly corner: CornerGeometry;
   /** Where the dot sits, in the node's units. */
   readonly center: LocalPoint;
+  /** How far the dot sits past the fillet's circle centre along the bisector, in the node's units. */
+  readonly offset: number;
   readonly screenCenter: ScreenPoint;
   /** How many of the node's units one screen pixel spans. */
   readonly unitsPerPixel: number;
@@ -51,10 +56,12 @@ export interface CornerWidgetProps {
  */
 export class CornerWidget extends CanvasItem<CornerWidgetProps> {
   readonly #editor: Editor;
+  readonly #select: Select;
 
   constructor(select: Select) {
     super();
     this.#editor = select.editor;
+    this.#select = select;
   }
 
   protected props(): CornerWidgetProps | null {
@@ -80,9 +87,15 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
     if (corner.kind === "unsupported") return null;
 
     editor.camera.trackViewportTransform();
-    const unitsPerPixel = Math.abs(editor.hitRadiusIn(object.node)) / editor.hitRadius;
-    const center = widgetCenter(corner.geometry, unitsPerPixel);
-    if (hitAreaOverlapsPoint(geometry.contours, center, unitsPerPixel)) return null;
+    const unitsPerPixel = Math.abs(editor.hitRadiusIn(object.node)) / SCREEN_HIT_RADIUS;
+    const state = this.#select.stateCell.value;
+    const offset =
+      state.type === "rounding"
+        ? state.offset
+        : clearOffset(corner.geometry, geometry.contours, unitsPerPixel);
+    if (offset === null) return null;
+
+    const center = widgetCenter(corner.geometry, offset);
 
     const screenCenter = editor.sceneToScreen(editor.toScene(object.node, center));
     return {
@@ -92,6 +105,7 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
       contourId: object.contourId,
       corner: corner.geometry,
       center,
+      offset,
       screenCenter,
       unitsPerPixel,
     };
@@ -142,17 +156,38 @@ function hitAreaOverlapsPoint(
   );
 }
 
-/** Where the dot sits for `corner`, in the node's units. */
-function widgetCenter(corner: CornerGeometry, unitsPerPixel: number): LocalPoint {
-  const reach = corner.radius / Math.sin(corner.interiorAngle / 2) + restOffset(unitsPerPixel);
+/** Where the dot sits for `corner` at `offset` past the fillet's circle centre, in the node's units. */
+function widgetCenter(corner: CornerGeometry, offset: number): LocalPoint {
+  const reach = corner.radius / Math.sin(corner.interiorAngle / 2) + offset;
   return localPoint(
     corner.vertexX + corner.bisectorX * reach,
     corner.vertexY + corner.bisectorY * reach,
   );
 }
 
-function restOffset(unitsPerPixel: number): number {
-  return CORNER_WIDGET_STYLE.restOffsetPx * unitsPerPixel;
+/**
+ * The offset the dot rests at, or null when no offset along the bisector clears every point.
+ *
+ * @remarks
+ * The dot rests {@link CORNER_WIDGET_STYLE.restOffsetPx} past the circle centre. When that
+ * overlaps a point (a square at its largest radius puts it on the far corner) the largest
+ * smaller offset that is clear is used instead, so the dot stays grabbable. A corner too
+ * small on screen has no clear offset and shows none.
+ */
+function clearOffset(
+  corner: CornerGeometry,
+  contours: readonly Contour[],
+  unitsPerPixel: number,
+): number | null {
+  const preferred = CORNER_WIDGET_STYLE.restOffsetPx * unitsPerPixel;
+  const centreReach = corner.radius / Math.sin(corner.interiorAngle / 2);
+  const step = Math.max(unitsPerPixel, (centreReach + preferred) / MAX_OFFSET_STEPS);
+  for (let offset = preferred; centreReach + offset >= 0; offset -= step) {
+    const center = widgetCenter(corner, offset);
+    if (!hitAreaOverlapsPoint(contours, center, unitsPerPixel)) return offset;
+  }
+
+  return null;
 }
 
 /**

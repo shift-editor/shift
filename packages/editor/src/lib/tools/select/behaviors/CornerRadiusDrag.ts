@@ -147,7 +147,7 @@ export class CornerRadiusDrag implements SelectBehavior {
       pressed: ctx.editor.toLocal(widget.node, event.origin.scene),
       radius: widget.corner.radius,
     };
-    ctx.setState({ type: "rounding" });
+    ctx.setState({ type: "rounding", offset: widget.offset });
   }
 
   /** The radius the previewed layer holds for the corner, which shift-font clamped, or null when it no longer reads as a corner. */

@@ -345,6 +345,84 @@ describe("dragging a corner's dot rounds the corner", () => {
   });
 });
 
+describe("a corner at the largest radius", () => {
+  /** The pointer position for a pull of `along` units past the dot's resting spot, along the bisector. */
+  function pulledBy(widget: { position: Point2D }, along: number): Point2D {
+    return {
+      x: widget.position.x + TOWARD_INSIDE.x * along,
+      y: widget.position.y + TOWARD_INSIDE.y * along,
+    };
+  }
+
+  it("keeps the dot visible through its own drag, and grabbable after release", async () => {
+    const { corner } = await drawAndSelectCorner();
+    const widget = editor.cornerWidget()!;
+
+    editor.holdDragFrom(widget.position, pulledBy(widget, 10_000));
+
+    const held = editor.cornerWidget();
+    expect(held).not.toBeNull();
+    expect(held!.radius).toBeCloseTo(held!.maxRadius, 6);
+
+    await editor.releaseAt(pulledBy(widget, 10_000));
+
+    const atMax = editor.cornerWidget();
+    expect(atMax).not.toBeNull();
+    expect(atMax!.radius).toBeCloseTo(atMax!.maxRadius, 6);
+
+    await dragRadiusTo(editor, 0);
+
+    expect(editor.cornerWidget()).toMatchObject({ radius: 0 });
+    expect(await editor.point(corner)).toBeNear({ x: 300, y: 100 });
+    expect(await pointTypes(editor)).toEqual(SHARP_TYPES);
+  });
+
+  it("keeps the dot under the pointer when the drag begins on a dot that rests off its usual spot", async () => {
+    await drawAndSelectCorner();
+    await dragRadiusTo(editor, 10_000);
+    const resting = editor.cornerWidget()!;
+
+    editor.holdDragFrom(resting.position, resting.position);
+
+    expect(editor.cornerWidget()).toMatchObject({
+      position: {
+        x: expect.closeTo(resting.position.x, 6),
+        y: expect.closeTo(resting.position.y, 6),
+      },
+    });
+    await editor.releaseAt(resting.position);
+  });
+});
+
+describe("the dot at other zooms", () => {
+  const SMALL = { contours: [rect(100, 100, 24, 24, { bottomRight: "corner" })] };
+
+  it.each([0.25, 4])("is shown and draggable for a large corner at zoom %s", async (zoom) => {
+    const { corner } = await drawAndSelectCorner();
+    editor.setZoom(zoom);
+
+    const widget = editor.cornerWidget();
+    expect(widget).not.toBeNull();
+    const offset = Math.hypot(widget!.position.x - 300, widget!.position.y - 100);
+    expect(offset).toBeCloseTo(16 * editor.pixelSize(), 3);
+
+    await dragRadiusTo(editor, 20);
+
+    expect(await editor.point(corner)).toBeNear({ x: 280, y: 100 });
+  });
+
+  it("is hidden for a corner too small on screen, and shown once zoomed in", async () => {
+    const { corner } = await editor.draw(SMALL);
+    editor.select([corner]);
+
+    editor.setZoom(0.25);
+    expect(editor.cornerWidget()).toBeNull();
+
+    editor.setZoom(4);
+    expect(editor.cornerWidget()).not.toBeNull();
+  });
+});
+
 describe("an open contour's interior corner", () => {
   const OPEN = { points: [[100, 100], { x: 300, y: 100, name: "corner" }, [300, 300]] } as const;
 
