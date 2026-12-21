@@ -1,4 +1,4 @@
-import { mintPointId, type CornerIds, type PointId } from "@shift/types";
+import { mintPointId, type LayerCornerIds, type PointId } from "@shift/types";
 import type { Point2D } from "@shift/geo";
 import type { CornerGeometry } from "@shift/wasm/protocol";
 import type { ToolContext } from "../../core/Behavior";
@@ -23,10 +23,13 @@ interface RadiusSession {
   readonly widget: CornerWidgetProps;
   readonly node: GlyphNode;
   readonly pointId: PointId;
-  readonly ids: CornerIds;
+  /** The points rounding adds in each drawing of the glyph, minted once for the whole gesture. */
+  readonly ids: readonly LayerCornerIds[];
   readonly corner: CornerGeometry;
   readonly pressed: Point2D;
-  /** The radius shift-font kept for the latest request. */
+  /** Each drawing's radius as the gesture began, in the order of the widget's targets. */
+  readonly originals: readonly (number | null)[];
+  /** The radius shift-font kept for the latest accepted request. */
   radius: number;
 }
 
@@ -37,9 +40,10 @@ interface RadiusSession {
  * Runs before Selection, Resize, Rotate, BendCurve and Translate, so a press on
  * the dot never starts one of them. The radius follows the pointer's motion
  * along the corner's bisector from where it went down, so the dot does not jump.
- * Each frame replaces one request on a {@link GlyphLayerEdit}; finishing is one
- * undo entry, a gesture that ends at its starting radius leaves none, and a
- * cancel restores the base.
+ * Each frame replaces one request on a {@link GlyphLayerEdit}, which shift-font
+ * applies to every drawing of the glyph or none; a refused frame leaves the last
+ * accepted one showing. Finishing is one undo entry, a gesture that ends with every
+ * drawing at its starting radius leaves none, and a cancel restores every base.
  */
 export class CornerRadiusDrag implements SelectBehavior {
   #session: RadiusSession | null = null;
@@ -92,7 +96,8 @@ export class CornerRadiusDrag implements SelectBehavior {
 
     const pointer = ctx.editor.toLocal(session.node, event.coords.scene);
     const requested = requestedRadius(session.corner, session.pressed, pointer);
-    session.edit.setCornerRadius(session.pointId, requested, session.ids);
+    const accepted = session.edit.setCornerRadius(session.pointId, requested, session.ids);
+    if (!accepted) return true;
 
     // shift-font keeps every radius it accepts recognisable as a fillet (its
     // corner tests pin that), and nothing but this gesture edits the layer while
@@ -135,25 +140,30 @@ export class CornerRadiusDrag implements SelectBehavior {
     widget: CornerWidgetProps,
     event: DragStartEvent,
   ): void {
-    const edit = widget.layer.beginEdit();
+    const { targets } = widget;
+    const edit = widget.layer.beginEdit(targets.slice(1).map((target) => target.layer));
     this.#done = ctx.onCancel(() => edit.cancel());
     this.#session = {
       edit,
       widget,
       node: widget.node,
       pointId: widget.pointId,
-      ids: { controlIn: mintPointId(), controlOut: mintPointId(), end: mintPointId() },
+      ids: targets.map((target) => ({
+        layerId: target.layer.id,
+        ids: { controlIn: mintPointId(), controlOut: mintPointId(), end: mintPointId() },
+      })),
       corner: widget.corner,
       pressed: ctx.editor.toLocal(widget.node, event.origin.scene),
+      originals: targets.map(acceptedRadius),
       radius: widget.corner.radius,
     };
-    ctx.setState({ type: "rounding", offset: widget.offset });
+    ctx.setState({ type: "rounding", offset: widget.offset, targets });
   }
 
   /** The radius the previewed layer holds for the corner, which shift-font clamped, or null when it no longer reads as a corner. */
   #keptRadius(session: RadiusSession): number | null {
-    const { layer, contourId } = session.widget;
-    return acceptedRadius(layer, contourId, session.pointId);
+    const [active] = session.widget.targets;
+    return active ? acceptedRadius(active) : null;
   }
 
   /** Drops the gesture and its preview, for a corner shift-font no longer recognises. */
@@ -164,10 +174,20 @@ export class CornerRadiusDrag implements SelectBehavior {
     ctx.setState({ type: "ready" });
   }
 
-  /** Commits the gesture, unless it ended where it began. */
+  /** Whether every drawing ended at the radius it began with. */
+  #unchanged(session: RadiusSession): boolean {
+    return session.widget.targets.every((target, index) => {
+      const original = session.originals[index] ?? null;
+      const final = acceptedRadius(target);
+      if (original === null || final === null) return false;
+
+      return Math.abs(final - original) < SAME_RADIUS;
+    });
+  }
+
+  /** Commits the gesture, unless it ended where it began in every drawing. */
   #settle(session: RadiusSession): void {
-    const unchanged = Math.abs(session.radius - session.corner.radius) < SAME_RADIUS;
-    if (unchanged) {
+    if (this.#unchanged(session)) {
       session.edit.cancel();
       return;
     }

@@ -620,6 +620,11 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   kerningTool(): KerningToolState | null;
   /** The open glyph's outline as the canvas draws it now, a gesture's uncommitted preview included. */
   drawnOutline(): Outline;
+  /**
+   * The open glyph's outline in the source named `source`, as the canvas
+   * draws that layer now, a gesture's uncommitted preview included. Test-only.
+   */
+  drawnOutlineAt(source: string): Outline;
   /** The point handles the canvas draws on the open glyph, with how each is styled. */
   drawnHandles(): readonly CanvasHandle[];
   /** The source and instance outlines the canvas draws around the open glyph, in drawing order. */

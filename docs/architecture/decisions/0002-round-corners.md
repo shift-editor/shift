@@ -57,8 +57,51 @@ plus two controls), which matters for interpolation across masters.
    Measured on a 2000-point contour, one `set_corner_radius` frame takes 0.06 ms
    on average (0.17 ms at worst) in release and 0.3 ms (1 ms) in debug, far under
    the 4 ms budget, so the per-preview contour clone and second recognition pass stay.
-3. Multi-master: round corresponding corners in every master atomically, or
-   refuse; never change topology in only one master.
+3. Multi-master: the corner rounds in every drawing of its glyph atomically, or
+   the edit is refused; topology never changes in only one drawing. As built:
+   - **Targets.** Every layer from `Glyph::located_layers`, so brace and
+     intermediate drawings and glyph-axis drawings take part with the masters.
+     Each must match the edited layer completely (`GlyphLayer::match_with`, whose
+     `point_for` gives the counterpart; point ids are per layer), line up with it
+     point for point (`GlyphLayer::misalignment_with`, built on the checks in
+     `check/outline.rs`: reordered contours, a reversed direction, or a start point
+     another reading of the points would fit much better, which refuses even when
+     the masters would still interpolate), recognise the corner, and have room to
+     round. They must agree on sharp or rounded and on which way the contour turns.
+     Anything else refuses and the dot is hidden (`Font::corner_targets`, read in the
+     window through `EngineReads::corner_targets`). Nothing realigns silently.
+   - **Radius.** The gesture's request is the edited layer's. The other layers follow
+     its _accepted_ radius, so dragging past its limit changes nothing anywhere. From
+     a sharp corner (original radius zero, never a ratio denominator) every layer
+     takes the accepted radius, clamped to its own limit. From a rounded corner each
+     layer keeps its own radius's ratio to the edited layer's, clamped to its own
+     limit. The base is the layers as the gesture began, because the engine replays the
+     request against it every frame, so nothing is carried from the previous frame.
+   - **Uniform outcome.** Every layer's radius is planned first, and the result is all
+     sharp or all rounded. A request that snaps to sharp in the edited layer, dragging
+     to zero, or a resize that would snap in any other layer, sharpens every layer. A
+     new fillet that cannot be held in some layer is refused, and so is any result that
+     does not read back as planned; the gesture then keeps its last accepted frame.
+   - **One intent.** `SetCornerRadius` is a font-level intent with the edited layer, its
+     point, the radius, and one `CornerIds` set per layer, minted once per gesture. It
+     loads every drawing of the glyph, edits a copy of the font, and replaces the font
+     only when every layer succeeded, so one transaction gives one undo entry and a
+     failure leaves every layer untouched.
+   - **Preview.** `GlyphLayerEdit` opens the other drawings as companions: their bases
+     restore, preview, cancel and finish together with the edited layer's, and a gesture
+     that ends at its starting radius in every layer records nothing.
+   - **Cost.** Measured through the whole gesture frame (pointer move to every layer
+     shown, release wasm engine, vitest) on glyphs with ~2000-point contours: one master
+     2.4 ms, two masters 4.4 ms (7 ms worst), four masters 8.4 ms. Rust accounts for 1.5 ms
+     and 2.9 ms of the two- and four-master frames, mostly `corner_targets` re-matching
+     and re-checking alignment every frame and cloning the font, so the budget of 4 ms is
+     exceeded by two masters narrowly and four masters by two. Proposed fix, not applied:
+     validate the alignment once when the gesture begins and keep the verdict for the
+     gesture, since its base cannot change, and run only the radius plan and the edit per
+     frame.
+   - **Follow-up.** Repairing a mixed state (rounding the sharp masters of a glyph rounded
+     in only one) is out of scope. Such a glyph no longer matches structurally, so it
+     shows no dot until the masters are made compatible by hand.
 
 Curve–line and curve–curve corners are deferred: their trimmed curves cannot be
 recovered uniquely from the rounded outline.

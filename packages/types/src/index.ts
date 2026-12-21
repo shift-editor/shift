@@ -149,6 +149,7 @@ export type {
   SetPointSmooth,
   SetCornerRadius,
   CornerIds,
+  LayerCornerIds,
   SetPositions,
   SetXAdvance,
   SetGlyphMetricsKey,

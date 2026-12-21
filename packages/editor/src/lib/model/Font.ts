@@ -78,6 +78,7 @@ import type {
 import type { InterpolatedMetrics, MissingKerningOrigin } from "../wasm/engine";
 import type {
   ConditionValue,
+  CornerTarget,
   Counterparts,
   FeatureSubstitution,
   FontFeature,
@@ -1486,6 +1487,27 @@ export class Font {
     if (!glyphId) throw new Error(`no glyph owns layer ${reference}`);
 
     return engine.counterparts(glyphId, reference, target, ids);
+  }
+
+  /**
+   * The drawings an edit of the corner at `pointId` in `layerId` reaches, each
+   * with that corner's point there, the edited drawing first, as shift-font
+   * decides (`Font::corner_targets`): every drawing of the glyph that
+   * interpolates must match, line up with and agree on the corner. A
+   * synchronous read: the engine loads the glyph first if it has not.
+   *
+   * @returns null when some drawing cannot take part, so the corner is
+   * edited in none.
+   * @throws When no glyph owns `layerId`, the engine is not open, or it cannot
+   * read the corner.
+   */
+  cornerTargets(layerId: LayerId, pointId: PointId): readonly CornerTarget[] | null {
+    const engine = this.#store.engine;
+    const glyphId = this.#store.glyphIdForLayer(layerId);
+    if (!glyphId) throw new Error(`no glyph owns layer ${layerId}`);
+
+    const read = engine.cornerTargets(glyphId, layerId, pointId);
+    return read.kind === "targets" ? read.targets : null;
   }
 
   /**

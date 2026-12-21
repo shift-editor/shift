@@ -8,18 +8,19 @@ import {
   type AnchorId,
   type AnchorSeed,
   type ContourId,
-  type CornerIds,
+  type LayerCornerIds,
   type PointId,
   type PointSeed,
 } from "@shift/types";
 import type { GlyphLayer, GlyphLayerPosition, GlyphLayerPositions } from "./Glyph";
+import type { CompanionLayer } from "../../types/glyphLayerEdit";
 import type { GlyphLayerState } from "./GlyphLayerState";
 
 /** The corner radius a gesture last asked for. */
 interface CornerRadiusRequest {
   readonly pointId: PointId;
   readonly radius: number;
-  readonly ids: CornerIds;
+  readonly ids: readonly LayerCornerIds[];
 }
 
 /**
@@ -30,10 +31,15 @@ interface CornerRadiusRequest {
  * moved positions are patched on top. Finishing restores the base and commits
  * the final steps through the workspace intent path in one reactive batch;
  * canceling restores that base.
+ *
+ * An edit whose steps reach other layers of the glyph (a corner radius, which
+ * the engine applies to every drawing or none) opens them as companions: their
+ * bases are held, previewed, restored, and finished with the first layer's.
  */
 export class GlyphLayerEdit {
   readonly #glyphLayer: GlyphLayer;
   readonly #state: GlyphLayerState;
+  readonly #companions: readonly CompanionLayer[];
 
   readonly #contours = new Map<ContourId, boolean>();
   readonly #points = new Map<ContourId, PointSeed[]>();
@@ -44,10 +50,29 @@ export class GlyphLayerEdit {
   #cornerRadius: CornerRadiusRequest | null = null;
   #closed = false;
 
-  constructor(glyphLayer: GlyphLayer, state: GlyphLayerState) {
+  /**
+   * @param companions - Layers the edit's steps also change, each of which must have no active edit.
+   * @throws {Error} When a layer already has an active edit; no layer is then left in one.
+   */
+  constructor(
+    glyphLayer: GlyphLayer,
+    state: GlyphLayerState,
+    companions: readonly CompanionLayer[] = [],
+  ) {
     this.#glyphLayer = glyphLayer;
     this.#state = state;
-    this.#state.beginEdit(() => this.#preview());
+    this.#companions = companions;
+
+    const opened: GlyphLayerState[] = [];
+    try {
+      for (const held of [state, ...companions.map((companion) => companion.state)]) {
+        held.beginEdit(() => this.#preview());
+        opened.push(held);
+      }
+    } catch (error) {
+      for (const held of opened) held.cancelEdit();
+      throw error;
+    }
   }
 
   addContour(closed: boolean): ContourId {
@@ -92,14 +117,27 @@ export class GlyphLayerEdit {
    * Requests that the corner at `pointId` have `radius`, in place of any earlier request:
    * the gesture replays one request against its base each frame, and commits the last.
    *
+   * @remarks
+   * The engine rounds the corner in every drawing of the glyph or in none. When it refuses the
+   * request, the earlier request stays and the layers show it, as the gesture's last accepted frame.
+   *
    * @param pointId - The corner's point, or either end of its fillet.
    * @param radius - The fillet radius in font units; zero restores the sharp corner.
-   * @param ids - The identities a sharp corner's new points take, minted once per gesture.
+   * @param ids - The identities a sharp corner's new points take in each drawing, minted once per gesture.
+   * @returns Whether the engine accepted the request.
    */
-  setCornerRadius(pointId: PointId, radius: number, ids: CornerIds): void {
-    this.#step(() => {
-      this.#cornerRadius = { pointId, radius, ids };
-    });
+  setCornerRadius(pointId: PointId, radius: number, ids: readonly LayerCornerIds[]): boolean {
+    this.#assertOpen();
+    const earlier = this.#cornerRadius;
+    this.#cornerRadius = { pointId, radius, ids };
+    try {
+      this.#preview();
+      return true;
+    } catch {
+      this.#cornerRadius = earlier;
+      this.#preview();
+      return false;
+    }
   }
 
   closeContour(contourId: ContourId): void {
@@ -131,10 +169,14 @@ export class GlyphLayerEdit {
     this.#closed = true;
 
     this.#glyphLayer.transaction(label, () => {
-      this.#state.finishEdit(() => {
-        this.#structuralSteps();
-        const positions = [...this.#positions.values()];
-        if (positions.length > 0) this.#glyphLayer.applyPositionPatch(positions);
+      batch(() => {
+        // Every base is back before the steps run, so the commit starts from the layers as they began.
+        for (const { state } of this.#companions) state.finishEdit(() => {});
+        this.#state.finishEdit(() => {
+          this.#structuralSteps();
+          const positions = [...this.#positions.values()];
+          if (positions.length > 0) this.#glyphLayer.applyPositionPatch(positions);
+        });
       });
     });
   }
@@ -142,7 +184,10 @@ export class GlyphLayerEdit {
   cancel(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#state.cancelEdit();
+    batch(() => {
+      for (const { state } of this.#companions) state.cancelEdit();
+      this.#state.cancelEdit();
+    });
   }
 
   /** Records one structural step of the open edit with `record`, then previews the gesture with it. */
@@ -158,8 +203,9 @@ export class GlyphLayerEdit {
    * applies them to the base, then the positions it has moved on top.
    */
   #preview(): void {
+    const others = this.#companions.map((companion) => companion.layer);
     batch(() => {
-      this.#glyphLayer.preview(() => this.#structuralSteps());
+      this.#glyphLayer.previewAcross(() => this.#structuralSteps(), others);
       this.#state.patchPositions([...this.#positions.values()]);
     });
   }

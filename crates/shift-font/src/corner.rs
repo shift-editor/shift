@@ -63,6 +63,16 @@ pub enum Corner {
     Unsupported,
 }
 
+impl Corner {
+    /// Where the corner is and how far it may round; none for [`Corner::Unsupported`].
+    pub fn geometry(self) -> Option<CornerGeometry> {
+        match self {
+            Self::Sharp { geometry } | Self::Round { geometry } => Some(geometry),
+            Self::Unsupported => None,
+        }
+    }
+}
+
 /// Where a corner is and how far it may round.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "pack", derive(pack::Pack))]
@@ -325,6 +335,12 @@ impl Frame {
         })
     }
 
+    /// Whether the contour turns left here, which tells a convex corner from a
+    /// concave one once the contour's direction is fixed.
+    fn turns_left(&self) -> bool {
+        self.to_previous.cross(self.to_next) > 0.0
+    }
+
     /// The angle between the edges, strictly between 0 and π.
     fn interior_angle(&self) -> f64 {
         self.to_previous.dot(self.to_next).clamp(-1.0, 1.0).acos()
@@ -400,6 +416,11 @@ impl Direction for Vec2 {
 }
 
 impl Contour {
+    /// The corner `point_id` belongs to, with its frame and the points that make it up.
+    fn site_of(&self, point_id: &PointId) -> Option<Site> {
+        ContourShape::of(self).site(self.point_index(point_id)?)
+    }
+
     /// What the point `point_id` is as a corner.
     pub fn corner_of(&self, point_id: &PointId) -> Corner {
         let Some(index) = self.point_index(point_id) else {
@@ -556,5 +577,10 @@ impl GlyphLayer {
     }
 }
 
+mod glyph;
+pub use glyph::{CornerTarget, LayerCornerIds};
+
+#[cfg(test)]
+mod glyph_tests;
 #[cfg(test)]
 mod tests;

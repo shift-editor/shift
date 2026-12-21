@@ -8,7 +8,7 @@ import type { Canvas } from "../../editor/rendering/Canvas";
 import { CanvasItem } from "../../editor/rendering/CanvasItem";
 import { localPoint } from "../../editor/spaces";
 import type { Coordinates, LocalPoint, ScreenPoint } from "../../../types/coordinates";
-import type { BlockedSpan } from "../../../types/cornerWidget";
+import type { BlockedSpan, CornerWidgetTarget } from "../../../types/cornerWidget";
 import type { GlyphLayer } from "../../model/Glyph";
 import type { GlyphNode } from "../../../types/node";
 import { objectIsKindOf } from "../../../types/object";
@@ -33,6 +33,8 @@ export interface CornerWidgetProps {
   readonly node: GlyphNode;
   readonly pointId: PointId;
   readonly contourId: ContourId;
+  /** The drawings the edit reaches, each with the corner's point in it; the selected corner's layer first. */
+  readonly targets: readonly CornerWidgetTarget[];
   readonly corner: CornerGeometry;
   /** Where the dot sits, in the node's units. */
   readonly center: LocalPoint;
@@ -47,8 +49,9 @@ export interface CornerWidgetProps {
  * The dot inside a selected line–line corner that rounds it when dragged.
  *
  * @remarks
- * It shows only for exactly one selected corner point of the edited layer in a
- * font with a single master. The dot sits on the corner's bisector, `r / sin(α/2)`
+ * It shows only for exactly one selected corner point of the edited layer, and only when
+ * shift-font accepts the corner in every drawing of its glyph (`Font.cornerTargets`): each must
+ * match, line up with and agree on it. The dot sits on the corner's bisector, `r / sin(α/2)`
  * from the vertex (the fillet's circle centre) plus a screen-sized rest offset,
  * so a drag along the bisector changes the radius linearly.
  */
@@ -74,7 +77,11 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
 
     const layer = object.layer;
     if (!layer || !editor.isEditingLayer(layer)) return null;
-    if (editor.font.sourcesCell.value.length !== 1) return null;
+
+    const state = this.#select.stateCell.value;
+    const targets =
+      state.type === "rounding" ? state.targets : this.#targetsFor(layer, object.pointId);
+    if (!targets) return null;
 
     const geometry = layer.geometryCell.value;
     const contour = geometry.contour(object.contourId);
@@ -86,7 +93,6 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
 
     editor.camera.trackViewportTransform();
     const unitsPerPixel = Math.abs(editor.hitRadiusIn(object.node)) / SCREEN_HIT_RADIUS;
-    const state = this.#select.stateCell.value;
     const offset =
       state.type === "rounding"
         ? state.offset
@@ -101,12 +107,42 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
       node: object.node,
       pointId: object.pointId,
       contourId: object.contourId,
+      targets,
       corner: corner.geometry,
       center,
       offset,
       screenCenter,
       unitsPerPixel,
     };
+  }
+
+  /**
+   * The drawings an edit of the corner at `pointId` in `layer` reaches, or null when shift-font
+   * refuses it in one of them or the editor lacks one.
+   *
+   * @remarks
+   * Reads again when any drawing's values change, since matching and alignment depend on them.
+   */
+  #targetsFor(layer: GlyphLayer, pointId: PointId): readonly CornerWidgetTarget[] | null {
+    const editor = this.#editor;
+    const glyphId = editor.font.glyphIdForLayer(layer.id);
+    const glyph = glyphId ? editor.glyphForId(glyphId) : null;
+    if (!glyph) return null;
+
+    for (const drawing of glyph.layers) track(drawing.buffersChangedCell);
+
+    const read = editor.font.cornerTargets(layer.id, pointId);
+    if (!read) return null;
+
+    const targets: CornerWidgetTarget[] = [];
+    for (const target of read) {
+      const drawing = glyph.layerForId(target.layerId);
+      const contourId = drawing?.contourIdOfPoint(target.pointId) ?? null;
+      if (!drawing || !contourId) return null;
+
+      targets.push({ layer: drawing, pointId: target.pointId, contourId });
+    }
+    return targets;
   }
 
   /** The widget's props when `coords` is on its dot. */
@@ -209,18 +245,14 @@ export function requestedRadius(
 }
 
 /**
- * The radius shift-font kept for the corner at `pointId` in `layer`'s current
+ * The radius shift-font kept for `target`'s corner in its layer's current
  * geometry, or null when the point is no longer a recognised corner.
  */
-export function acceptedRadius(
-  layer: GlyphLayer,
-  contourId: ContourId,
-  pointId: PointId,
-): number | null {
-  const contour = layer.geometryCell.peek().contour(contourId);
+export function acceptedRadius(target: CornerWidgetTarget): number | null {
+  const contour = target.layer.geometryCell.peek().contour(target.contourId);
   if (!contour) return null;
 
-  const index = contour.points.findIndex((point) => point.id === pointId);
+  const index = contour.points.findIndex((point) => point.id === target.pointId);
   const corner = cornerAt(contour, index);
   if (corner.kind === "unsupported") return null;
 

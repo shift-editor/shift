@@ -235,13 +235,14 @@ export class ShiftEditorReader {
    * The open glyph's outline as the canvas draws it now, the uncommitted
    * preview of a gesture in flight included.
    *
-   * @returns the active source's contours; empty when no glyph is open or no
+   * @param source - The source whose layer to read; the active source when omitted.
+   * @returns the source's contours; empty when no glyph is open or no
    * source is active.
    */
-  drawnOutline(): AuthoredContour[] {
+  drawnOutline(source?: SourceId): AuthoredContour[] {
     const editor = this.#editor;
     const node = editor.scene.first("glyph");
-    const sourceId = editor.activeSourceId;
+    const sourceId = source ?? editor.activeSourceId;
     if (!node || !sourceId) return [];
 
     const layer = editor.layerForGlyph(node.glyphId, sourceId);

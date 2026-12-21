@@ -2,6 +2,7 @@
 //! batch actions.
 
 use super::*;
+use crate::corner::LayerCornerIds;
 use crate::linked_metrics::{MetricsKeyError, MetricsKeyEvaluator};
 
 /// One glyph to copy, with the identity its copy takes.
@@ -275,5 +276,37 @@ impl Font {
             .sides_holding()
             .iter()
             .any(|holding| glyph.metrics_key(source_id, *holding).is_some()))
+    }
+}
+
+/// Rounds or sharpens a line–line corner in every drawing of its glyph, or in
+/// none: see [`Font::set_corner_radius`] for the radius each drawing takes.
+///
+/// `radius` is the edited drawing's, and zero restores the sharp corner
+/// everywhere. The caller mints `ids` once per gesture, one set for each
+/// drawing, so a gesture can replay this against the same base every frame and
+/// commit it.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "pack", derive(pack::Pack))]
+pub struct SetCornerRadius {
+    /// The drawing the gesture edits.
+    pub layer_id: LayerId,
+    /// The corner's point in that drawing, or either end of its fillet.
+    pub point_id: PointId,
+    pub radius: f64,
+    /// The points rounding adds, for each drawing of the glyph.
+    pub ids: Vec<LayerCornerIds>,
+}
+
+impl FontLevelIntent for SetCornerRadius {
+    fn required_layer_ids(&self, font: &Font) -> Vec<LayerId> {
+        font.corner_layer_ids(self.layer_id)
+    }
+
+    fn apply(&self, font: &mut Font) -> CoreResult<(Vec<LayerId>, Vec<GlyphId>)> {
+        let glyph_id = font.require_layer_owner(self.layer_id)?;
+        let layer_ids =
+            font.set_corner_radius(self.layer_id, &self.point_id, self.radius, &self.ids)?;
+        Ok((layer_ids, vec![glyph_id]))
     }
 }

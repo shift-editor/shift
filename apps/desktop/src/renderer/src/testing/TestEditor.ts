@@ -1629,6 +1629,13 @@ export class TestEditor extends Editor implements EditorTestSurface {
     return this.#reads.editor.drawnOutline();
   }
 
+  drawnOutlineAt(source: string): Outline {
+    const found = this.source({ name: source });
+    if (!found) throw new Error(`The font has no source named ${source}`);
+
+    return this.#reads.editor.drawnOutline(found.id);
+  }
+
   drawnHandles(): readonly DrawnHandle[] {
     return this.#reads.editor.drawnHandles();
   }

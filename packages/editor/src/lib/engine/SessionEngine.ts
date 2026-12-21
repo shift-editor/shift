@@ -9,12 +9,14 @@ import type {
   GlyphSnapshot,
   LayerId,
   NodeId,
+  PointId,
   SlugWeightSet,
   SourceId,
 } from "@shift/types";
 import {
   FontChangeFlagSchema,
   type ConditionValue,
+  type CornerRead,
   type Counterparts,
   type FeatureSubstitution,
   type FontChangeFlag,
@@ -452,6 +454,13 @@ export class SessionEngine implements FontEngine {
     // Loading a glyph changes nothing a reader holds, so no revision changes.
     session.preload([glyphId]);
     return session.counterparts(reference, target, ids);
+  }
+
+  cornerTargets(glyphId: GlyphId, layer: LayerId, point: PointId): CornerRead {
+    const session = this.#require();
+    // Loading a glyph changes nothing a reader holds, so no revision changes.
+    session.preload([glyphId]);
+    return session.cornerTargets(layer, point);
   }
 
   newAnchorName(layerIds: readonly LayerId[]): string {

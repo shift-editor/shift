@@ -495,13 +495,136 @@ describe("an open contour's interior corner", () => {
   });
 });
 
-describe("a font with several masters", () => {
+describe("a glyph drawn in several masters", () => {
   const multiMaster = useTestEditor({ axes: [WEIGHT], sources: { Bold: { wght: 700 } } });
+  const REGULAR_SQUARE = { contours: [rect(100, 100, 200, 200, { bottomRight: "corner" })] };
+  const BOLD_SQUARE = { contours: [rect(100, 100, 300, 300, { bottomRight: "corner" })] };
+  // A 20-unit fillet on the Regular square's corner: a setback of 20 with handles of 11.0457.
+  const REGULAR_ROUNDED = {
+    contours: [
+      {
+        closed: true,
+        points: [
+          [100, 100],
+          [280, 100],
+          { x: 291.0457, y: 100, off: true },
+          { x: 300, y: 108.9543, off: true },
+          { x: 300, y: 120, name: "end" },
+          [300, 300],
+          [100, 300],
+        ],
+      },
+    ],
+  } as const;
 
-  it("shows no corner dot, so no master can change shape alone", async () => {
+  /** Draws a square in each master and selects the Regular one's bottom-right corner. */
+  async function drawBothMasters() {
+    multiMaster.selectTool("select");
+    await multiMaster.clickSource("Regular");
+    const regular = await multiMaster.draw(REGULAR_SQUARE);
+    await multiMaster.clickSource("Bold");
+    await multiMaster.draw(BOLD_SQUARE);
+    await multiMaster.clickSource("Regular");
+    multiMaster.select([regular.corner]);
+    return regular;
+  }
+
+  /** Each master's contours as the authored layers hold them. */
+  async function authoredMasters() {
+    const [regular, bold] = await Promise.all([
+      multiMaster.layerAt("Regular"),
+      multiMaster.layerAt("Bold"),
+    ]);
+    return { regular: regular.contours, bold: bold.contours };
+  }
+
+  it("shows no dot while the other master has no matching drawing", async () => {
     multiMaster.selectTool("select");
     const { corner } = await multiMaster.draw(SQUARE);
     multiMaster.select([corner]);
+
+    expect(multiMaster.cornerWidget()).toBeNull();
+  });
+
+  it("rounds the corner in every master as one undo step", async () => {
+    const { corner } = await drawBothMasters();
+    const sharp = await authoredMasters();
+    expect(multiMaster.cornerWidget()).toMatchObject({ radius: 0 });
+
+    await dragRadiusTo(multiMaster, 20);
+
+    expect(await multiMaster.point(corner)).toBeNear({ x: 280, y: 100 });
+    expect(await multiMaster.point(corner, { source: { name: "Bold" } })).toBeNear({
+      x: 380,
+      y: 100,
+    });
+    const rounded = await authoredMasters();
+    expect(rounded.regular.flatMap((contour) => contour.points)).toHaveLength(7);
+    expect(rounded.bold.flatMap((contour) => contour.points)).toHaveLength(7);
+
+    await multiMaster.undo();
+    expect(await authoredMasters()).toEqual(sharp);
+  });
+
+  it("restores both masters on undo and puts both back on redo", async () => {
+    await drawBothMasters();
+    await dragRadiusTo(multiMaster, 20);
+    const rounded = await authoredMasters();
+
+    await multiMaster.undo();
+    const undone = await authoredMasters();
+    await multiMaster.redo();
+
+    expect(undone.regular.flatMap((contour) => contour.points)).toHaveLength(4);
+    expect(undone.bold.flatMap((contour) => contour.points)).toHaveLength(4);
+    expect(await authoredMasters()).toEqual(rounded);
+  });
+
+  it("puts both masters back when the drag is canceled", async () => {
+    await drawBothMasters();
+    const sharp = await authoredMasters();
+    const widget = multiMaster.cornerWidget()!;
+
+    multiMaster.holdDragFrom(widget.position, {
+      x: widget.position.x - 20,
+      y: widget.position.y + 20,
+    });
+    expect(multiMaster.drawnOutlineAt("Regular").flatMap((contour) => contour.points)).toHaveLength(
+      7,
+    );
+    expect(multiMaster.drawnOutlineAt("Bold").flatMap((contour) => contour.points)).toHaveLength(7);
+
+    multiMaster.cancelGesture();
+    await multiMaster.settle();
+
+    expect(await authoredMasters()).toEqual(sharp);
+    expect(multiMaster.drawnOutlineAt("Regular")).toEqual(sharp.regular);
+    expect(multiMaster.drawnOutlineAt("Bold")).toEqual(sharp.bold);
+  });
+
+  it("shows the outlines it commits in every master", async () => {
+    await drawBothMasters();
+    const widget = multiMaster.cornerWidget()!;
+    const to = { x: widget.position.x - 15, y: widget.position.y + 15 };
+
+    multiMaster.holdDragFrom(widget.position, to);
+    const previewed = {
+      regular: multiMaster.drawnOutlineAt("Regular"),
+      bold: multiMaster.drawnOutlineAt("Bold"),
+    };
+    await multiMaster.releaseAt(to);
+
+    expect(await authoredMasters()).toEqual(previewed);
+  });
+
+  it("shows no dot when only one master has the corner rounded", async () => {
+    multiMaster.selectTool("select");
+    await multiMaster.clickSource("Regular");
+    const { end } = await multiMaster.draw(REGULAR_ROUNDED);
+    await multiMaster.clickSource("Bold");
+    await multiMaster.draw(BOLD_SQUARE);
+    await multiMaster.clickSource("Regular");
+    multiMaster.select([end]);
 
     expect(multiMaster.cornerWidget()).toBeNull();
   });

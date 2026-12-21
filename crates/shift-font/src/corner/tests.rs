@@ -1,12 +1,9 @@
 use super::*;
-use crate::{
-    Axis, ContourId, CreateSource, DesignLocation, Font, FontIntentSet, Glyph, GlyphId, LayerId,
-    MaterializeGlyphLayer, SetCornerRadius, SourceId,
-};
+use crate::{ContourId, LayerId, SourceId};
 
 const TOLERANCE: f64 = 1e-9;
 
-fn id(raw: &str) -> PointId {
+pub(super) fn id(raw: &str) -> PointId {
     PointId::from_raw(raw)
 }
 
@@ -51,7 +48,7 @@ fn corner(layer: &GlyphLayer, point: &str) -> Corner {
     layer.corner_of(&id(point)).unwrap()
 }
 
-fn geometry(corner: Corner) -> CornerGeometry {
+pub(super) fn geometry(corner: Corner) -> CornerGeometry {
     match corner {
         Corner::Sharp { geometry } | Corner::Round { geometry } => geometry,
         Corner::Unsupported => panic!("expected a supported corner"),
@@ -521,62 +518,6 @@ fn an_open_contour_interior_corner_rounds_then_sharpens() {
 
     assert_eq!(contour_of(&layer).len(), 3);
     assert_near(position(&layer, "p1"), 100.0, 0.0);
-}
-
-#[test]
-fn rounding_on_a_multi_master_glyph_is_refused_and_leaves_every_master_unchanged() {
-    let mut font = Font::new();
-    let default_source_id = font.default_source_id().unwrap();
-    let axis = Axis::weight();
-    let axis_id = axis.id();
-    font.add_axis(axis).unwrap();
-    let glyph_id = GlyphId::new();
-    let regular_id = LayerId::new();
-    let mut regular = GlyphLayer::with_width(regular_id, default_source_id, 500.0);
-    regular.add_contour(square());
-    let mut glyph = Glyph::with_id(glyph_id, "A");
-    glyph.set_layer(regular);
-    font.insert_glyph(glyph).unwrap();
-    let bold_source_id = SourceId::new();
-    font.apply_intents(&FontIntentSet::from(CreateSource {
-        source_id: bold_source_id,
-        name: "Bold".to_string(),
-        location: DesignLocation::from([(axis_id, 700.0)]),
-    }))
-    .unwrap();
-    let bold_id = LayerId::new();
-    font.apply_intents(&FontIntentSet::from(MaterializeGlyphLayer {
-        layer_id: bold_id,
-        glyph_id,
-        source_id: bold_source_id,
-        from_layer_id: regular_id,
-        values: font.layer(regular_id).unwrap().interpolation_values(),
-    }))
-    .unwrap();
-    let original = font.clone();
-
-    for layer_id in [regular_id, bold_id] {
-        let point_id = font
-            .layer(layer_id)
-            .unwrap()
-            .contours_iter()
-            .next()
-            .unwrap()
-            .points()[1]
-            .id();
-        let result = font.apply_intents(&FontIntentSet::from(SetCornerRadius {
-            layer_id,
-            point_id,
-            radius: 10.0,
-            ids: ids(),
-        }));
-
-        assert!(matches!(
-            result,
-            Err(CoreError::ContourEdit(ContourEditError::CornerNeedsOneMaster(id))) if id == glyph_id
-        ));
-        assert_eq!(font, original);
-    }
 }
 
 /// Rounds a square of `side` at `origin` to `radius` and checks a radius whose

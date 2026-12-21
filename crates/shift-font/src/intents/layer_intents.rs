@@ -1,7 +1,6 @@
 //! Intents that edit one existing layer.
 
 use super::*;
-use crate::{ContourEditError, CornerIds};
 
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "pack", derive(pack::Pack))]
@@ -1030,40 +1029,6 @@ impl LayerIntent for SplitSegment {
     }
 }
 
-/// Rounds or sharpens a line–line corner: see [`GlyphLayer::set_corner_radius`].
-///
-/// The radius clamps to what the corner's edges allow, and zero restores the
-/// sharp corner. The caller mints `ids` for the points a sharp corner gains, so
-/// a gesture can replay this against the same base every frame and commit it.
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "pack", derive(pack::Pack))]
-pub struct SetCornerRadius {
-    pub layer_id: LayerId,
-    /// The corner's point, or either end of its fillet.
-    pub point_id: PointId,
-    pub radius: f64,
-    pub ids: CornerIds,
-}
-
-impl LayerIntent for SetCornerRadius {
-    fn layer_id(&self) -> &LayerId {
-        &self.layer_id
-    }
-
-    fn apply(&self, font: &mut Font) -> CoreResult<()> {
-        let Self {
-            layer_id,
-            point_id,
-            radius,
-            ids,
-        } = self;
-        font.require_single_master(*layer_id)?;
-        font.edit_layer(*layer_id, |layer| {
-            layer.set_corner_radius(point_id, *radius, ids)
-        })
-    }
-}
-
 /// Raises a line to a cubic of the same shape: see [`GlyphLayer::upgrade_line_to_cubic`].
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "pack", derive(pack::Pack))]
@@ -1242,23 +1207,8 @@ impl LayerIntent for ShiftSidebearing {
 }
 
 impl Font {
-    /// Refuses a layer whose glyph draws on more than one master.
-    ///
-    /// A corner radius changes a layer's topology, which would leave the
-    /// glyph's other masters incompatible with it.
-    fn require_single_master(&self, layer_id: LayerId) -> CoreResult<()> {
-        let glyph_id = self
-            .glyph_id_by_layer(layer_id)
-            .ok_or(CoreError::LayerNotFound(layer_id))?;
-        let glyph = self.require_glyph(glyph_id)?;
-        match self.masters_with_layers(glyph).count() > 1 {
-            true => Err(ContourEditError::CornerNeedsOneMaster(glyph_id).into()),
-            false => Ok(()),
-        }
-    }
-
     /// Runs `edit` on a layer and reindexes it against the layer as it was.
-    fn edit_layer(
+    pub(crate) fn edit_layer(
         &mut self,
         layer_id: LayerId,
         edit: impl FnOnce(&mut GlyphLayer) -> CoreResult<()>,
