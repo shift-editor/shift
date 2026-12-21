@@ -44,6 +44,7 @@ crates/shift-font/src/
   changes/compact.rs -- `CompactChangeSet`: a change set for sending, values-only layer changes as values (`FontChangeSet::compact`, `CompactChangeSet::expand`)
   layer_edit.rs    -- glyph-layer geometry mutations
   contour_edit.rs  -- whole-contour edits: delete points and reconnect (fit or gap), split a segment, line to cubic, close or join by ends
+  corner.rs        -- round corners recognised from geometry (ADR 0002): `ContourShape::corner_at` reads sharp, round or unsupported with its radius and limit; `GlyphLayer::set_corner_radius` rounds or sharpens a line–line corner, behind the `SetCornerRadius` intent
   curve_fit.rs     -- one cubic or quadratic fitted to a connected run of segments, for deletion
   point_arrange.rs -- transform, align and distribute selected points; shift a sidebearing
   svg_path.rs      -- contours from SVG path data, for authoring payloads and pasted SVG

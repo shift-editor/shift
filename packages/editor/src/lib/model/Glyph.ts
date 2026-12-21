@@ -7,6 +7,7 @@ import type {
   ComponentId,
   ContourEnd,
   ContourId,
+  CornerIds,
   GlyphComponents,
   GlyphHandle,
   GlyphId,
@@ -611,6 +612,10 @@ class GlyphLayerWriter {
 
   setPointSmooth(pointId: PointId, smooth: boolean): void {
     this.#workspaceIntents.setPointSmooth({ pointId, smooth });
+  }
+
+  setCornerRadius(pointId: PointId, radius: number, ids: CornerIds): void {
+    this.#workspaceIntents.setCornerRadius({ pointId, radius, ids });
   }
 
   toggleSmooth(pointId: PointId): void {
@@ -1475,6 +1480,18 @@ export class GlyphLayer {
    */
   setPointSmooth(pointId: PointId, smooth: boolean): void {
     this.#writer.setPointSmooth(pointId, smooth);
+  }
+
+  /**
+   * Rounds a line–line corner to `radius`, or sharpens it at zero; the engine
+   * clamps the radius to what the corner's edges allow.
+   *
+   * @param pointId - The corner's point, or either end of its fillet; it keeps its identity.
+   * @param radius - The fillet radius in font units.
+   * @param ids - Identities for the three points a sharp corner gains, minted by the caller.
+   */
+  setCornerRadius(pointId: PointId, radius: number, ids: CornerIds): void {
+    this.#writer.setCornerRadius(pointId, radius, ids);
   }
 
   /**

@@ -147,6 +147,8 @@ export type {
   SetLanguages,
   SetMetricDefinitions,
   SetPointSmooth,
+  SetCornerRadius,
+  CornerIds,
   SetPositions,
   SetXAdvance,
   SetGlyphMetricsKey,
