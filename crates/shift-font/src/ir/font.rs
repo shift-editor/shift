@@ -1255,6 +1255,46 @@ impl Font {
         Ok(())
     }
 
+    /// Replaces each of `layers` for the layer of its identity, and re-indexes
+    /// them together, in time proportional to the layers rather than the font,
+    /// and to what each replacement changed in its identities rather than to
+    /// how many it has: the identities it keeps at either end of its order stay
+    /// as the index holds them.
+    ///
+    /// The font is unchanged when this fails, so the replacements land all or
+    /// none: their identities are claimed in turn, each against the font as the
+    /// replacements before it left it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::LayerNotFound`] when no glyph owns one of the layers,
+    /// and a duplicate-identity error when a replacement reuses an identity
+    /// another layer, replaced or not, holds.
+    pub(crate) fn replace_layers(&mut self, layers: Vec<GlyphLayer>) -> CoreResult<()> {
+        let mut index = self.index().clone();
+        for layer in &layers {
+            let glyph_id = self.require_layer_owner(layer.id())?;
+            let before = self.layer_snapshot(layer.id())?;
+            let mut transfer = EntityIdTransfer::default();
+            transfer.replace(
+                &before.entity_ids().collect::<Vec<_>>(),
+                &layer.entity_ids().collect::<Vec<_>>(),
+                &index.entity_ids,
+            )?;
+
+            index.remove(&IndexEntries::records_of_layer(glyph_id, &before));
+            index.try_insert(IndexEntries::records_of_layer(glyph_id, layer))?;
+            transfer.apply_to(&mut index.entity_ids);
+        }
+
+        for layer in layers {
+            let layer_id = layer.id();
+            *self.require_layer_mut(layer_id)? = layer;
+        }
+        self.state_mut().index = index;
+        Ok(())
+    }
+
     fn remove_glyph(&mut self, glyph_id: GlyphId) -> Option<Glyph> {
         let state = self.state_mut();
         let glyph = state
@@ -2325,6 +2365,109 @@ mod tests {
             Err(CoreError::InvalidPositionUpdateInput { .. })
         ));
         assert_eq!(font.layer(layer_id).unwrap(), &committed);
+    }
+
+    /// A glyph named `name` with one layer whose contour holds points of the given ids.
+    fn glyph_of_points(font: &mut Font, name: &str, points: &[&str]) -> LayerId {
+        let source_id = font.default_source_id().unwrap();
+        let layer_id = LayerId::new();
+        let mut layer = GlyphLayer::with_width(layer_id, source_id, 500.0);
+        layer.add_contour(contour_of_points(&format!("{name}-contour"), points));
+        let mut glyph = Glyph::new(name);
+        glyph.set_layer(layer);
+        font.insert_glyph(glyph).unwrap();
+        layer_id
+    }
+
+    fn contour_of_points(id: &str, points: &[&str]) -> Contour {
+        let mut contour = Contour::with_id(ContourId::from_raw(id));
+        for (index, point) in points.iter().enumerate() {
+            let position = f64::from(u32::try_from(index).unwrap());
+            contour.add_point_with_id(
+                PointId::from_raw(*point),
+                position,
+                0.0,
+                PointType::OnCurve,
+                false,
+            );
+        }
+        contour
+    }
+
+    /// `layer_id`'s layer with its contour's points replaced by ones of the given ids.
+    fn layer_with_points(font: &Font, layer_id: LayerId, points: &[&str]) -> GlyphLayer {
+        let mut layer = font.layer(layer_id).unwrap().clone();
+        let contour_id = layer.contours_iter().next().unwrap().id();
+        layer.remove_contour(&contour_id);
+        layer.add_contour(contour_of_points(contour_id.as_str(), points));
+        layer
+    }
+
+    #[test]
+    fn replacing_layers_moves_identities_as_a_rebuild_would() {
+        let mut font = Font::new();
+        let layer_id = glyph_of_points(&mut font, "A", &["a0", "a1", "a2", "a3"]);
+        let other_id = glyph_of_points(&mut font, "B", &["b0", "b1"]);
+
+        // Identities kept at either end stay, the middle one is released, two are claimed.
+        let ends_kept = layer_with_points(&font, layer_id, &["a0", "a1", "x", "y", "a3"]);
+        // Every identity kept, in another order.
+        let reordered = layer_with_points(&font, other_id, &["b1", "b0"]);
+        font.replace_layers(vec![ends_kept, reordered]).unwrap();
+
+        assert_eq!(
+            *font.index(),
+            FontIndex::from_glyphs(&font.data().glyphs).unwrap()
+        );
+        assert!(font.has_point_id(&PointId::from_raw("x")));
+        assert!(font.has_point_id(&PointId::from_raw("a3")));
+        assert!(!font.has_point_id(&PointId::from_raw("a2")));
+    }
+
+    #[test]
+    fn replacing_layers_claims_identities_in_order() {
+        let mut font = Font::new();
+        let layer_id = glyph_of_points(&mut font, "A", &["a0", "a1"]);
+        let other_id = glyph_of_points(&mut font, "B", &["b0", "b1"]);
+
+        // The first replacement gives up `b1`, which the second takes.
+        let gives_up = layer_with_points(&font, other_id, &["b0"]);
+        let takes = layer_with_points(&font, layer_id, &["a0", "a1", "b1"]);
+        font.replace_layers(vec![gives_up, takes]).unwrap();
+
+        assert_eq!(
+            *font.index(),
+            FontIndex::from_glyphs(&font.data().glyphs).unwrap()
+        );
+        assert_eq!(font.layer(layer_id).unwrap().points().count(), 3);
+    }
+
+    #[test]
+    fn replacing_layers_where_one_clashes_leaves_the_font_and_its_index_unchanged() {
+        let mut font = Font::new();
+        let layer_id = glyph_of_points(&mut font, "A", &["a0", "a1"]);
+        let other_id = glyph_of_points(&mut font, "B", &["b0", "b1"]);
+        let original = font.clone();
+        let index = font.index().clone();
+
+        // The second replacement takes `b0`, which another layer, left alone, holds; and then
+        // the same fresh identity as the first.
+        let fine = layer_with_points(&font, layer_id, &["a0", "a1", "fresh"]);
+        for clashing in [&["b0", "b1", "b0"][..], &["b0", "b1", "fresh"][..]] {
+            let clash = layer_with_points(&font, other_id, clashing);
+            let result = font.replace_layers(vec![fine.clone(), clash]);
+
+            assert!(matches!(result, Err(CoreError::DuplicatePointId(_))));
+            assert_eq!(font, original);
+            assert_eq!(*font.index(), index);
+        }
+        let held_elsewhere = layer_with_points(&font, layer_id, &["a0", "a1", "b1"]);
+        assert!(matches!(
+            font.replace_layers(vec![held_elsewhere]),
+            Err(CoreError::DuplicatePointId(_))
+        ));
+        assert_eq!(font, original);
+        assert_eq!(*font.index(), index);
     }
 
     #[test]

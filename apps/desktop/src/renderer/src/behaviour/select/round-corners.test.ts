@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Point2D } from "@shift/geo";
 import { expectEdit } from "@/testing/expectEdit";
 import { rect } from "@/testing/fixtures";
-import { useTestEditor } from "@/testing/fontFixture";
+import { startEditorWith, useTestEditor } from "@/testing/fontFixture";
 import { WEIGHT } from "@/testing/fonts";
 import type { EditorTestSurface } from "@/testing/surface";
 
@@ -615,6 +615,48 @@ describe("a glyph drawn in several masters", () => {
     await multiMaster.releaseAt(to);
 
     expect(await authoredMasters()).toEqual(previewed);
+  });
+
+  it("refuses an edit from elsewhere that would stop the masters lining up while the dot is held, and still commits both", async () => {
+    const editor = await startEditorWith({ axes: [WEIGHT], sources: { Bold: { wght: 700 } } });
+
+    try {
+      editor.selectTool("select");
+      await editor.clickSource("Regular");
+      const regular = await editor.draw(REGULAR_SQUARE);
+      await editor.clickSource("Bold");
+      await editor.draw(BOLD_SQUARE);
+      await editor.clickSource("Regular");
+      editor.select([regular.corner]);
+      const widget = editor.cornerWidget()!;
+      const to = { x: widget.position.x - 15, y: widget.position.y + 15 };
+      editor.holdDragFrom(widget.position, to);
+      const previewed = {
+        regular: editor.drawnOutlineAt("Regular"),
+        bold: editor.drawnOutlineAt("Bold"),
+      };
+      const bold = await editor.layerAt("Bold");
+
+      // Another writer moves Bold's points one place along, so its contour starts elsewhere.
+      const points = bold.contours.flatMap((contour) => contour.points);
+      const moved = editor.movePointsFromElsewhere(
+        "Bold",
+        points.map((point, index) => {
+          const next = points[(index + 1) % points.length]!;
+          return { id: point.id, position: { x: next.x, y: next.y } };
+        }),
+      );
+
+      await expect(moved).rejects.toThrow(/starts, orders or runs its contours differently/);
+      expect(await editor.layerAt("Bold")).toEqual(bold);
+
+      await editor.releaseAt(to);
+
+      expect((await editor.layerAt("Regular")).contours).toEqual(previewed.regular);
+      expect((await editor.layerAt("Bold")).contours).toEqual(previewed.bold);
+    } finally {
+      await editor.close();
+    }
   });
 
   it("shows no dot when only one master has the corner rounded", async () => {

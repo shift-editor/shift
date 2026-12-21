@@ -98,6 +98,21 @@ impl Drawings {
     }
 
     fn round_from(&mut self, master: usize, radius: f64, tag: &str) -> CoreResult<()> {
+        let intent = self.rounding(master, radius, tag, Vec::new());
+        self.font
+            .apply_intents(&FontIntentSet::from(intent))
+            .map(drop)
+    }
+
+    /// The intent asking for `radius` at the corner at index 1 of master `master`, minting
+    /// ids for every drawing of the glyph tagged `tag`, and trusting `verified`.
+    fn rounding(
+        &self,
+        master: usize,
+        radius: f64,
+        tag: &str,
+        verified: Vec<CornerTarget>,
+    ) -> SetCornerRadius {
         let glyph = self.font.glyph(self.glyph_id).unwrap();
         let ids = glyph
             .layers()
@@ -111,14 +126,29 @@ impl Drawings {
                 },
             })
             .collect();
+        SetCornerRadius {
+            layer_id: self.layers[master],
+            point_id: id(&format!("{}1", PREFIXES[master])),
+            radius,
+            ids,
+            verified,
+        }
+    }
+
+    /// What the gesture checks when it begins: the drawings the corner reaches.
+    fn verdict(&self, master: usize) -> Vec<CornerTarget> {
         self.font
-            .apply_intents(&FontIntentSet::from(SetCornerRadius {
-                layer_id: self.layers[master],
-                point_id: id(&format!("{}1", PREFIXES[master])),
-                radius,
-                ids,
-            }))
-            .map(drop)
+            .corner_targets(self.layers[master], &id(&format!("{}1", PREFIXES[master])))
+            .unwrap()
+    }
+
+    /// Moves master `master`'s points, in order, to `corners`, as an edit from elsewhere would.
+    fn move_corners(&mut self, master: usize, corners: &[(f64, f64)]) {
+        let layer = self.font.require_layer_mut(self.layers[master]).unwrap();
+        let contour = layer.contours_iter_mut().next().unwrap();
+        for (point, &(x, y)) in contour.points_mut().iter_mut().zip(corners) {
+            point.set_position(x, y);
+        }
     }
 
     /// Rounds one drawing's corner alone, to set up masters rounded to different radii.
@@ -372,6 +402,101 @@ fn a_master_whose_contours_are_reordered_refuses() {
 }
 
 #[test]
+fn a_verdict_from_the_gestures_start_gives_the_result_of_checking_every_frame() {
+    let drawings = two_masters();
+    let verified = drawings.verdict(0);
+    let mut checked = drawings.font.clone();
+    let mut trusting = drawings.font.clone();
+
+    checked
+        .apply_intents(&FontIntentSet::from(drawings.rounding(
+            0,
+            10.0,
+            "frame",
+            Vec::new(),
+        )))
+        .unwrap();
+    trusting
+        .apply_intents(&FontIntentSet::from(
+            drawings.rounding(0, 10.0, "frame", verified),
+        ))
+        .unwrap();
+
+    assert_eq!(trusting, checked);
+    assert_ne!(trusting, drawings.font);
+}
+
+#[test]
+fn the_commit_checks_the_masters_again_where_a_frame_trusted_the_start() {
+    let mut drawings = two_masters();
+    let verified = drawings.verdict(0);
+    // Another edit then moves the second master's points so it starts elsewhere.
+    let rotated = [(200.0, 0.0), (200.0, 200.0), (0.0, 200.0), (0.0, 0.0)];
+    drawings.move_corners(1, &rotated);
+    let moved = drawings.font.clone();
+
+    // A frame reads the drawings the gesture checked, which it takes as they were.
+    let frame = drawings.rounding(0, 10.0, "frame", verified);
+    let mut previewed = drawings.font.clone();
+    previewed
+        .apply_intents(&FontIntentSet::from(frame))
+        .unwrap();
+    // The commit carries no verdict, so it finds the second master no longer lines up.
+    let refusal = refusal_of(drawings.round(10.0, "commit"));
+
+    assert_eq!(
+        refusal,
+        CornerRefusal::Misaligned {
+            layer: drawings.layers[1]
+        }
+    );
+    assert_eq!(drawings.font, moved);
+}
+
+#[test]
+fn a_verdict_that_names_fewer_drawings_than_the_glyph_has_is_not_trusted() {
+    let mut drawings = two_masters();
+    let verified = drawings.verdict(0);
+    let mut five = scaled(1.5);
+    five.push((0.0, 50.0));
+    drawings.add_intermediate("c", &five);
+    let original = drawings.font.clone();
+
+    let frame = drawings.rounding(0, 10.0, "frame", verified);
+    let result = drawings
+        .font
+        .apply_intents(&FontIntentSet::from(frame))
+        .map(drop);
+
+    assert!(matches!(
+        refusal_of(result),
+        CornerRefusal::Unmatched { .. }
+    ));
+    assert_eq!(drawings.font, original);
+}
+
+#[test]
+fn a_verdict_from_before_a_drawing_was_added_still_rounds_that_drawing() {
+    let mut drawings = two_masters();
+    let verified = drawings.verdict(0);
+    let brace = drawings.add_intermediate("c", &scaled(1.5));
+
+    let frame = drawings.rounding(0, 10.0, "frame", verified);
+    drawings
+        .font
+        .apply_intents(&FontIntentSet::from(frame))
+        .unwrap();
+
+    let rounded = drawings
+        .font
+        .layer(brace)
+        .unwrap()
+        .corner_of(&id("c1"))
+        .unwrap();
+    assert!((rounded.geometry().unwrap().radius - 10.0).abs() < 1e-6);
+}
+
+#[test]
 fn an_intermediate_drawing_is_rounded_with_the_masters() {
     let mut drawings = two_masters();
     let brace = drawings.add_intermediate("c", &scaled(1.5));
@@ -428,6 +553,7 @@ fn a_master_that_failed_midway_leaves_every_layer_untouched() {
             point_id: id("a1"),
             radius: 10.0,
             ids,
+            verified: Vec::new(),
         }));
 
     assert!(matches!(result, Err(CoreError::DuplicatePointId(_))));
@@ -446,6 +572,7 @@ fn a_drawing_without_minted_points_refuses_every_layer_untouched() {
             point_id: id("a1"),
             radius: 10.0,
             ids: Vec::new(),
+            verified: Vec::new(),
         }));
 
     assert!(matches!(
@@ -548,4 +675,90 @@ fn materialized_masters_round_together() {
         .unwrap();
 
     assert_eq!(targets.len(), 2);
+}
+
+/// A square outline of `count` points, collinear along its sides, starting one
+/// point before its bottom-right corner so that the corner is point 1.
+fn square_outline(count: usize, side: f64) -> Vec<(f64, f64)> {
+    let half = side / 2.0;
+    let corners = [(-half, -half), (half, -half), (half, half), (-half, half)];
+    let per_side = count / 4;
+    let outline: Vec<(f64, f64)> = (0..count)
+        .map(|index| {
+            let (from, to) = (
+                corners[index / per_side % 4],
+                corners[(index / per_side + 1) % 4],
+            );
+            let along = (index % per_side) as f64 / per_side as f64;
+            (
+                from.0 + (to.0 - from.0) * along,
+                from.1 + (to.1 - from.1) * along,
+            )
+        })
+        .collect();
+    (0..count)
+        .map(|index| outline[(index + per_side - 1) % count])
+        .collect()
+}
+
+/// Prints how long one preview frame of a dot drag takes on glyphs drawn in 1, 2 and 4
+/// masters of 2000 points each: the font-level intent as the window's engine applies it,
+/// on a copy of the font the gesture began with.
+///
+/// Timing varies by machine, so this is run by hand:
+/// `cargo test -p shift-font --release corner_drag_frame_time -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing report, run by hand"]
+fn corner_drag_frame_time_on_glyphs_of_several_masters() {
+    const FRAMES: usize = 200;
+    for masters in [1_usize, 2, 4] {
+        let outlines: Vec<Vec<(f64, f64)>> = (0..masters)
+            .map(|index| square_outline(2_000, 5_000.0 + 50.0 * index as f64))
+            .collect();
+        let refs: Vec<&[(f64, f64)]> = outlines.iter().map(Vec::as_slice).collect();
+        let drawings = Drawings::new(&refs);
+        let ids: Vec<LayerCornerIds> = drawings
+            .layers
+            .iter()
+            .map(|&layer_id| LayerCornerIds {
+                layer_id,
+                ids: CornerIds {
+                    control_in: id(&format!("{layer_id}-in")),
+                    control_out: id(&format!("{layer_id}-out")),
+                    end: id(&format!("{layer_id}-end")),
+                },
+            })
+            .collect();
+
+        let verified = drawings
+            .font
+            .corner_targets(drawings.layers[0], &id("a1"))
+            .unwrap();
+        for (label, verified) in [
+            ("checked each frame", Vec::new()),
+            ("checked once", verified),
+        ] {
+            let mut times: Vec<std::time::Duration> = (0..FRAMES)
+                .map(|frame| {
+                    let intent = SetCornerRadius {
+                        layer_id: drawings.layers[0],
+                        point_id: id("a1"),
+                        radius: 0.1 * (frame % 50 + 1) as f64,
+                        ids: ids.clone(),
+                        verified: verified.clone(),
+                    };
+                    let mut font = drawings.font.clone();
+                    let before = std::time::Instant::now();
+                    font.apply_intents(&FontIntentSet::from(intent)).unwrap();
+                    before.elapsed()
+                })
+                .collect();
+            times.sort();
+            println!(
+                "SetCornerRadius on {masters} master(s) of 2000 points, {label}: median {:?}, slowest {:?}",
+                times[FRAMES / 2],
+                times[FRAMES - 1],
+            );
+        }
+    }
 }

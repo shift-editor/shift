@@ -1,5 +1,6 @@
 import { batch } from "../signals";
 import type { Point2D } from "@shift/geo";
+import type { CornerTarget } from "@shift/wasm/protocol";
 import type { NewPoint } from "@shift/glyph-state";
 import {
   mintAnchorId,
@@ -21,6 +22,8 @@ interface CornerRadiusRequest {
   readonly pointId: PointId;
   readonly radius: number;
   readonly ids: readonly LayerCornerIds[];
+  /** What the gesture checked when it began, as shift-font's `corner_targets` read it. */
+  readonly verified: readonly CornerTarget[];
 }
 
 /**
@@ -48,6 +51,11 @@ export class GlyphLayerEdit {
   readonly #positions = new Map<string, GlyphLayerPosition>();
   readonly #closedContours = new Set<ContourId>();
   #cornerRadius: CornerRadiusRequest | null = null;
+  /**
+   * Whether the drawings are still as the gesture checked them. Another change reaching one of them
+   * ends that, and so does the commit, so both have shift-font check them again.
+   */
+  #checkedAtStart = true;
   #closed = false;
 
   /**
@@ -66,7 +74,7 @@ export class GlyphLayerEdit {
     const opened: GlyphLayerState[] = [];
     try {
       for (const held of [state, ...companions.map((companion) => companion.state)]) {
-        held.beginEdit(() => this.#preview());
+        held.beginEdit(() => this.#reapply());
         opened.push(held);
       }
     } catch (error) {
@@ -124,12 +132,20 @@ export class GlyphLayerEdit {
    * @param pointId - The corner's point, or either end of its fillet.
    * @param radius - The fillet radius in font units; zero restores the sharp corner.
    * @param ids - The identities a sharp corner's new points take in each drawing, minted once per gesture.
+   * @param verified - The drawings and corner points the gesture checked when it began. While no
+   *   other change has reached the drawings, the engine reads them rather than matching and aligning
+   *   them again each frame; the commit always checks them again.
    * @returns Whether the engine accepted the request.
    */
-  setCornerRadius(pointId: PointId, radius: number, ids: readonly LayerCornerIds[]): boolean {
+  setCornerRadius(
+    pointId: PointId,
+    radius: number,
+    ids: readonly LayerCornerIds[],
+    verified: readonly CornerTarget[],
+  ): boolean {
     this.#assertOpen();
     const earlier = this.#cornerRadius;
-    this.#cornerRadius = { pointId, radius, ids };
+    this.#cornerRadius = { pointId, radius, ids, verified };
     try {
       this.#preview();
       return true;
@@ -167,6 +183,7 @@ export class GlyphLayerEdit {
   finish(label: string): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#checkedAtStart = false;
 
     this.#glyphLayer.transaction(label, () => {
       batch(() => {
@@ -188,6 +205,12 @@ export class GlyphLayerEdit {
       for (const { state } of this.#companions) state.cancelEdit();
       this.#state.cancelEdit();
     });
+  }
+
+  /** Shows the gesture again on a base another change has reached, which it no longer knows to line up. */
+  #reapply(): void {
+    this.#checkedAtStart = false;
+    this.#preview();
   }
 
   /** Records one structural step of the open edit with `record`, then previews the gesture with it. */
@@ -226,8 +249,8 @@ export class GlyphLayerEdit {
       this.#glyphLayer.closeContour(contourId);
     }
     if (this.#cornerRadius) {
-      const { pointId, radius, ids } = this.#cornerRadius;
-      this.#glyphLayer.setCornerRadius(pointId, radius, ids);
+      const { pointId, radius, ids, verified } = this.#cornerRadius;
+      this.#glyphLayer.setCornerRadius(pointId, radius, ids, this.#checkedAtStart ? verified : []);
     }
   }
 

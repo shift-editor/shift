@@ -1,6 +1,6 @@
 import { mintPointId, type LayerCornerIds, type PointId } from "@shift/types";
 import type { Point2D } from "@shift/geo";
-import type { CornerGeometry } from "@shift/wasm/protocol";
+import type { CornerGeometry, CornerTarget } from "@shift/wasm/protocol";
 import type { ToolContext } from "../../core/Behavior";
 import type {
   ClickEvent,
@@ -27,6 +27,8 @@ interface RadiusSession {
   readonly ids: readonly LayerCornerIds[];
   readonly corner: CornerGeometry;
   readonly pressed: Point2D;
+  /** Each drawing and its corner's point, which shift-font checked match and line up when the gesture began. */
+  readonly verified: readonly CornerTarget[];
   /** Each drawing's radius as the gesture began, in the order of the widget's targets. */
   readonly originals: readonly (number | null)[];
   /** The radius shift-font kept for the latest accepted request. */
@@ -96,7 +98,12 @@ export class CornerRadiusDrag implements SelectBehavior {
 
     const pointer = ctx.editor.toLocal(session.node, event.coords.scene);
     const requested = requestedRadius(session.corner, session.pressed, pointer);
-    const accepted = session.edit.setCornerRadius(session.pointId, requested, session.ids);
+    const accepted = session.edit.setCornerRadius(
+      session.pointId,
+      requested,
+      session.ids,
+      session.verified,
+    );
     if (!accepted) return true;
 
     // shift-font keeps every radius it accepts recognisable as a fillet (its
@@ -154,6 +161,7 @@ export class CornerRadiusDrag implements SelectBehavior {
       })),
       corner: widget.corner,
       pressed: ctx.editor.toLocal(widget.node, event.origin.scene),
+      verified: targets.map((target) => ({ layerId: target.layer.id, pointId: target.pointId })),
       originals: targets.map(acceptedRadius),
       radius: widget.corner.radius,
     };

@@ -1528,6 +1528,23 @@ export class TestEditor extends Editor implements EditorTestSurface {
     });
   }
 
+  async movePointsFromElsewhere(
+    source: string,
+    moves: readonly { readonly id: PointId; readonly position: Point2D }[],
+  ): Promise<void> {
+    const { layerId } = await this.layerAt(source);
+    await this.workspaceEditCoordinator.apply([
+      {
+        kind: "movePoints",
+        movePoints: {
+          layerId,
+          pointIds: moves.map((move) => move.id),
+          coords: moves.flatMap((move) => [move.position.x, move.position.y]),
+        },
+      },
+    ]);
+  }
+
   async glyphAt(location: AxisLocation): Promise<ResolvedGlyph | null> {
     const glyphId = this.glyphRecord?.id;
     if (!glyphId) throw new Error("glyphAt needs an open glyph");

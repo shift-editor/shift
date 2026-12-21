@@ -2,7 +2,7 @@
 //! batch actions.
 
 use super::*;
-use crate::corner::LayerCornerIds;
+use crate::corner::{CornerTarget, LayerCornerIds};
 use crate::linked_metrics::{MetricsKeyError, MetricsKeyEvaluator};
 
 /// One glyph to copy, with the identity its copy takes.
@@ -296,6 +296,11 @@ pub struct SetCornerRadius {
     pub radius: f64,
     /// The points rounding adds, for each drawing of the glyph.
     pub ids: Vec<LayerCornerIds>,
+    /// What [`Font::corner_targets`] found when the gesture began, so each
+    /// frame reads the drawings it checked then rather than matching and
+    /// aligning them again. Empty checks every drawing as it is now, as the
+    /// commit does; so does a verdict that no longer names the glyph's drawings.
+    pub verified: Vec<CornerTarget>,
 }
 
 impl FontLevelIntent for SetCornerRadius {
@@ -305,8 +310,13 @@ impl FontLevelIntent for SetCornerRadius {
 
     fn apply(&self, font: &mut Font) -> CoreResult<(Vec<LayerId>, Vec<GlyphId>)> {
         let glyph_id = font.require_layer_owner(self.layer_id)?;
-        let layer_ids =
-            font.set_corner_radius(self.layer_id, &self.point_id, self.radius, &self.ids)?;
+        let layer_ids = font.set_corner_radius(
+            self.layer_id,
+            &self.point_id,
+            self.radius,
+            &self.ids,
+            &self.verified,
+        )?;
         Ok((layer_ids, vec![glyph_id]))
     }
 }

@@ -84,21 +84,37 @@ plus two controls), which matters for interpolation across masters.
      does not read back as planned; the gesture then keeps its last accepted frame.
    - **One intent.** `SetCornerRadius` is a font-level intent with the edited layer, its
      point, the radius, and one `CornerIds` set per layer, minted once per gesture. It
-     loads every drawing of the glyph, edits a copy of the font, and replaces the font
+     loads every drawing of the glyph, edits copies of those drawings, and replaces them
      only when every layer succeeded, so one transaction gives one undo entry and a
      failure leaves every layer untouched.
    - **Preview.** `GlyphLayerEdit` opens the other drawings as companions: their bases
      restore, preview, cancel and finish together with the edited layer's, and a gesture
      that ends at its starting radius in every layer records nothing.
+   - **Verdict.** The gesture checks that the drawings match and line up once, when it
+     begins (`Font::corner_targets`, read for the dot), and each frame's intent carries
+     that verdict (`SetCornerRadius::verified`), so a frame only reads the corner in each
+     drawing. A verdict that no longer names exactly the glyph's drawings is ignored and
+     they are checked again, and so is every frame after another change reaches one of
+     the drawings, which previews it afresh. The commit carries none: it checks the
+     drawings as the font has them then, and refuses if they stopped lining up. In the
+     window that cannot happen under a held gesture, since an edit that would break the
+     alignment fails when it arrives; shift-font's tests pin the commit's recheck.
+   - **Staging.** Each frame copies only the target layers, edits the copies, and swaps
+     them in together (`Font::replace_layers`) only when every one came out as planned,
+     rather than editing a copy of the whole font. Their identities move in the index by
+     difference, leaving out the ones a layer keeps at either end of its order.
    - **Cost.** Measured through the whole gesture frame (pointer move to every layer
-     shown, release wasm engine, vitest) on glyphs with ~2000-point contours: one master
-     2.4 ms, two masters 4.4 ms (7 ms worst), four masters 8.4 ms. Rust accounts for 1.5 ms
-     and 2.9 ms of the two- and four-master frames, mostly `corner_targets` re-matching
-     and re-checking alignment every frame and cloning the font, so the budget of 4 ms is
-     exceeded by two masters narrowly and four masters by two. Proposed fix, not applied:
-     validate the alignment once when the gesture begins and keep the verdict for the
-     gesture, since its base cannot change, and run only the radius plan and the edit per
-     frame.
+     shown, release wasm engine, vitest) on glyphs with ~2000-point contours, 180 frames
+     after warm-up, `round-corners-frame-time.test.ts` (`SHIFT_BENCH_CORNER_DRAG=1`), frames
+     back to back, median and worst: before, one master 2.2 ms (3.1–4.0 worst), two masters
+     4.4 ms (5.4–6.0), four masters 8.7 ms (9.9–10.2); now one master 1.4 ms (2.7), two
+     masters 2.4 ms (3.7–4.0), four masters 4.6–4.7 ms (5.7–6.6). The four-master worst
+     exceeds the budget of 4 ms. Rust now takes 0.09, 0.17 and 0.35 ms of the one-, two- and
+     four-master frames (shift-font, release, `corner_drag_frame_time_on_glyphs_of_several_masters`).
+     The rest, about 0.9 ms for each drawing, is in the engine call outside the corner edit,
+     which sends each changed contour to the window whole (2000 points as objects); that is
+     the likely cost, not profiled further, and sending the changed points alone is the next
+     step.
    - **Follow-up.** Repairing a mixed state (rounding the sharp masters of a glyph rounded
      in only one) is out of scope. Such a glyph no longer matches structurally, so it
      shows no dot until the masters are made compatible by hand.

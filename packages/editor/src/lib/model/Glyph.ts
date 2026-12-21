@@ -50,7 +50,7 @@ import type {
 } from "../../types/glyph";
 import { followingPlacements } from "../wasm/anchors";
 import { anchors as anchorRules } from "@shift/wasm";
-import type { PropagatedAnchors, PropagationAnchor } from "@shift/wasm/protocol";
+import type { CornerTarget, PropagatedAnchors, PropagationAnchor } from "@shift/wasm/protocol";
 import type { DesignAxisLocation, ExternalAxisLocation } from "../../types/variation";
 import type { WeightedSource } from "../../types/glyphRender";
 import {
@@ -616,8 +616,13 @@ class GlyphLayerWriter {
     this.#workspaceIntents.setPointSmooth({ pointId, smooth });
   }
 
-  setCornerRadius(pointId: PointId, radius: number, ids: readonly LayerCornerIds[]): void {
-    this.#workspaceIntents.setCornerRadius({ pointId, radius, ids });
+  setCornerRadius(
+    pointId: PointId,
+    radius: number,
+    ids: readonly LayerCornerIds[],
+    verified: readonly CornerTarget[],
+  ): void {
+    this.#workspaceIntents.setCornerRadius({ pointId, radius, ids, verified });
   }
 
   toggleSmooth(pointId: PointId): void {
@@ -1513,9 +1518,16 @@ export class GlyphLayer {
    * @param radius - The fillet radius in font units.
    * @param ids - Identities for the three points a sharp corner gains in each drawing of the glyph,
    *   minted by the caller.
+   * @param verified - The drawings and corner points the gesture checked when it began, which
+   *   the engine reads in place of matching and aligning them again; none checks them as they are.
    */
-  setCornerRadius(pointId: PointId, radius: number, ids: readonly LayerCornerIds[]): void {
-    this.#writer.setCornerRadius(pointId, radius, ids);
+  setCornerRadius(
+    pointId: PointId,
+    radius: number,
+    ids: readonly LayerCornerIds[],
+    verified: readonly CornerTarget[],
+  ): void {
+    this.#writer.setCornerRadius(pointId, radius, ids, verified);
   }
 
   /**

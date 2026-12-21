@@ -561,6 +561,16 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   outlineBounds(): Promise<Bounds | null>;
   /** The open glyph's authored layer at the source named `source`, as agents read it. */
   layerAt(source: string): Promise<SourceLayer>;
+  /**
+   * Moves points of the open glyph's authored layer at `source` to `moves`' positions, as another
+   * writer sharing the workspace would: outside the editor's own gesture, so a gesture in flight
+   * sees the change arrive. Waits for the edit, and rejects when the editor refuses it. Test-only:
+   * no user moves points this way.
+   */
+  movePointsFromElsewhere(
+    source: string,
+    moves: readonly { readonly id: PointId; readonly position: Point2D }[],
+  ): Promise<void>;
   /** The open glyph as it draws at `location`, interpolated between sources; null when it cannot be resolved there. */
   glyphAt(location: AxisLocation): Promise<GlyphAtLocation | null>;
   /** The glyph named `name`: its identity and the layer each source holds; null when the font has none. */
