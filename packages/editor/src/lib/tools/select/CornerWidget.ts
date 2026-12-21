@@ -8,6 +8,7 @@ import type { Canvas } from "../../editor/rendering/Canvas";
 import { CanvasItem } from "../../editor/rendering/CanvasItem";
 import { localPoint } from "../../editor/spaces";
 import type { Coordinates, LocalPoint, ScreenPoint } from "../../../types/coordinates";
+import type { BlockedSpan } from "../../../types/cornerWidget";
 import type { GlyphLayer } from "../../model/Glyph";
 import type { GlyphNode } from "../../../types/node";
 import { objectIsKindOf } from "../../../types/object";
@@ -25,9 +26,6 @@ export const CORNER_WIDGET_STYLE = {
 
 /** How far inside two hit areas' touching distance still counts as separate, in screen pixels. */
 const OVERLAP_TOLERANCE_PX = 1e-3;
-
-/** The most offsets tried when looking for a spot for the dot clear of every point. */
-const MAX_OFFSET_STEPS = 256;
 
 /** The selected corner, its radius widget, and the layer it edits. */
 export interface CornerWidgetProps {
@@ -135,27 +133,6 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
   }
 }
 
-/**
- * Whether the dot's hit area overlaps the hit area of any point or handle of
- * `contour`, so a press there could not tell which of them it meant.
- *
- * @remarks
- * Both areas are discs of the same screen radius, so they overlap when their
- * centres are closer than twice that radius. The tolerance keeps the corner's own
- * point, which sits exactly that far from a sharp corner's dot, from hiding it.
- */
-function hitAreaOverlapsPoint(
-  contours: readonly Contour[],
-  center: LocalPoint,
-  unitsPerPixel: number,
-): boolean {
-  const separation = (CORNER_WIDGET_STYLE.hitRadiusPx + SCREEN_HIT_RADIUS) * unitsPerPixel;
-  const limit = separation - OVERLAP_TOLERANCE_PX * unitsPerPixel;
-  return contours.some((contour) =>
-    contour.points.some((point) => Math.hypot(point.x - center.x, point.y - center.y) < limit),
-  );
-}
-
 /** Where the dot sits for `corner` at `offset` past the fillet's circle centre, in the node's units. */
 function widgetCenter(corner: CornerGeometry, offset: number): LocalPoint {
   const reach = corner.radius / Math.sin(corner.interiorAngle / 2) + offset;
@@ -169,25 +146,45 @@ function widgetCenter(corner: CornerGeometry, offset: number): LocalPoint {
  * The offset the dot rests at, or null when no offset along the bisector clears every point.
  *
  * @remarks
- * The dot rests {@link CORNER_WIDGET_STYLE.restOffsetPx} past the circle centre. When that
- * overlaps a point (a square at its largest radius puts it on the far corner) the largest
- * smaller offset that is clear is used instead, so the dot stays grabbable. A corner too
- * small on screen has no clear offset and shows none.
+ * The dot rests {@link CORNER_WIDGET_STYLE.restOffsetPx} past the circle centre. Both hit
+ * areas are discs of the same screen radius, so a point blocks the dot where their centres
+ * come closer than twice that radius; the tolerance keeps the corner's own point, which
+ * sits exactly that far from a sharp corner's dot, from hiding it. Each point therefore
+ * blocks one open interval of the bisector. The dot takes the largest position, no further
+ * than the resting spot and no nearer the vertex than the vertex itself, that no interval
+ * covers. A corner too small on screen has no such position and shows no dot.
  */
 function clearOffset(
   corner: CornerGeometry,
   contours: readonly Contour[],
   unitsPerPixel: number,
 ): number | null {
-  const preferred = CORNER_WIDGET_STYLE.restOffsetPx * unitsPerPixel;
   const centreReach = corner.radius / Math.sin(corner.interiorAngle / 2);
-  const step = Math.max(unitsPerPixel, (centreReach + preferred) / MAX_OFFSET_STEPS);
-  for (let offset = preferred; centreReach + offset >= 0; offset -= step) {
-    const center = widgetCenter(corner, offset);
-    if (!hitAreaOverlapsPoint(contours, center, unitsPerPixel)) return offset;
+  const furthest = centreReach + CORNER_WIDGET_STYLE.restOffsetPx * unitsPerPixel;
+  const separation = (CORNER_WIDGET_STYLE.hitRadiusPx + SCREEN_HIT_RADIUS) * unitsPerPixel;
+  const limit = separation - OVERLAP_TOLERANCE_PX * unitsPerPixel;
+
+  const blocked: BlockedSpan[] = [];
+  for (const contour of contours) {
+    for (const point of contour.points) {
+      const dx = point.x - corner.vertexX;
+      const dy = point.y - corner.vertexY;
+      const along = dx * corner.bisectorX + dy * corner.bisectorY;
+      const across = dx * corner.bisectorY - dy * corner.bisectorX;
+      const half = Math.sqrt(limit * limit - across * across);
+      if (Number.isNaN(half)) continue;
+
+      blocked.push({ from: along - half, to: along + half });
+    }
   }
 
-  return null;
+  const candidates = [furthest, ...blocked.map((span) => span.from)];
+  const clear = candidates
+    .filter((reach) => reach >= 0 && reach <= furthest)
+    .filter((reach) => !blocked.some((span) => span.from < reach && reach < span.to))
+    .reduce<number | null>((best, reach) => (best === null || reach > best ? reach : best), null);
+
+  return clear === null ? null : clear - centreReach;
 }
 
 /**

@@ -52,6 +52,8 @@ plus two controls), which matters for interpolation across masters.
    priority and zoom. Neighbouring fillets share an edge budget because an edge
    is measured to the neighbour's fillet end. The dot hides over a point only at
    rest, where it first moves to the largest clear offset along the bisector.
+   The dot can jump across a blocked stretch when geometry or zoom changes; there is
+   no hysteresis yet.
    Measured on a 2000-point contour, one `set_corner_radius` frame takes 0.06 ms
    on average (0.17 ms at worst) in release and 0.3 ms (1 ms) in debug, far under
    the 4 ms budget, so the per-preview contour clone and second recognition pass stay.

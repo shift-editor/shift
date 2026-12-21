@@ -377,19 +377,25 @@ describe("a corner at the largest radius", () => {
     expect(await pointTypes(editor)).toEqual(SHARP_TYPES);
   });
 
-  it("keeps the dot under the pointer when the drag begins on a dot that rests off its usual spot", async () => {
+  it("keeps the dot under the pointer through a drag that returns to where it began", async () => {
     await drawAndSelectCorner();
     await dragRadiusTo(editor, 10_000);
     const resting = editor.cornerWidget()!;
+    const away = pulledBy(resting, -10);
 
-    editor.holdDragFrom(resting.position, resting.position);
+    // The press is on the dot; the first move passes the 3px drag threshold.
+    editor.holdDragFrom(resting.position, away);
+    const pulled = editor.cornerWidget()!;
+    expect(pulled.position.x).toBeCloseTo(away.x, 6);
+    expect(pulled.position.y).toBeCloseTo(away.y, 6);
+    expect(pulled.radius).toBeLessThan(resting.radius);
 
-    expect(editor.cornerWidget()).toMatchObject({
-      position: {
-        x: expect.closeTo(resting.position.x, 6),
-        y: expect.closeTo(resting.position.y, 6),
-      },
-    });
+    editor.moveHeldTo(resting.position);
+
+    const back = editor.cornerWidget()!;
+    expect(back.position.x).toBeCloseTo(resting.position.x, 6);
+    expect(back.position.y).toBeCloseTo(resting.position.y, 6);
+    expect(back.radius).toBeCloseTo(resting.radius, 6);
     await editor.releaseAt(resting.position);
   });
 });
@@ -397,7 +403,7 @@ describe("a corner at the largest radius", () => {
 describe("the dot at other zooms", () => {
   const SMALL = { contours: [rect(100, 100, 24, 24, { bottomRight: "corner" })] };
 
-  it.each([0.25, 4])("is shown and draggable for a large corner at zoom %s", async (zoom) => {
+  it.each([0.25, 4, 32])("is shown and draggable for a large corner at zoom %s", async (zoom) => {
     const { corner } = await drawAndSelectCorner();
     editor.setZoom(zoom);
 
@@ -411,9 +417,48 @@ describe("the dot at other zooms", () => {
     expect(await editor.point(corner)).toBeNear({ x: 280, y: 100 });
   });
 
+  it("shows the dot at a clear spot between two points a hit area from each side", async () => {
+    // A radius-10 right angle puts the circle centre 10√2 from the vertex. These two points
+    // sit -0.749 and 31.749 from it along the bisector, so only offsets 15.25 to 15.75 are clear.
+    const centreReach = 10 * Math.SQRT2;
+    const onBisector = (offset: number): Point2D => ({
+      x: 300 + TOWARD_INSIDE.x * (centreReach + offset),
+      y: 100 + TOWARD_INSIDE.y * (centreReach + offset),
+    });
+    const { corner, near, far } = await editor.draw({
+      contours: [
+        rect(100, 100, 200, 200, { bottomRight: "corner" }),
+        {
+          points: [
+            { x: 500, y: 500, name: "near" },
+            { x: 600, y: 500, name: "far" },
+          ],
+        },
+      ],
+    });
+    editor.select([corner]);
+    await dragRadiusTo(editor, 10);
+    editor.setZoom(1);
+    const unsnapped = { shiftKey: false, altKey: false, accelKey: true };
+    const [nearAt, farAt] = [onBisector(-0.749), onBisector(31.749)];
+    await editor.dragPoint(near, { x: nearAt.x - 500, y: nearAt.y - 500 }, unsnapped);
+    await editor.dragPoint(far, { x: farAt.x - 600, y: farAt.y - 500 }, unsnapped);
+    editor.select([corner]);
+
+    const widget = editor.cornerWidget();
+
+    expect(widget).not.toBeNull();
+    const offset = Math.hypot(widget!.position.x - 300, widget!.position.y - 100) - centreReach;
+    expect(offset).toBeGreaterThanOrEqual(15.25 - 1e-3);
+    expect(offset).toBeLessThanOrEqual(15.75 + 1e-3);
+  });
+
   it("is hidden for a corner too small on screen, and shown once zoomed in", async () => {
     const { corner } = await editor.draw(SMALL);
     editor.select([corner]);
+
+    editor.setZoom(0.01);
+    expect(editor.cornerWidget()).toBeNull();
 
     editor.setZoom(0.25);
     expect(editor.cornerWidget()).toBeNull();

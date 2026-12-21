@@ -668,7 +668,12 @@ fn accepted_radii_read_back_as_round_or_sharp_across_angles_and_scales() {
 }
 
 fn rounded_pair(first: f64, second: f64) -> GlyphLayer {
-    let mut layer = layer_of(square());
+    rounded_pair_of(square(), first, second)
+}
+
+/// `contour` with its first two corners rounded to `first` then `second`, ids `a-*` and `b-*`.
+fn rounded_pair_of(contour: Contour, first: f64, second: f64) -> GlyphLayer {
+    let mut layer = layer_of(contour);
     let first_ids = CornerIds {
         control_in: id("a-in"),
         control_out: id("a-out"),
@@ -724,6 +729,112 @@ fn sharpening_a_fillet_frees_its_neighbours_budget() {
 
     assert!(after > before);
     assert!((after - 100.0 * MAX_SETBACK_SHARE).abs() < 1e-6, "{after}");
+}
+
+/// The setback of the fillet at `point`: how far its ends sit from the vertex.
+fn setback(layer: &GlyphLayer, point: &str) -> f64 {
+    let geometry = geometry(corner(layer, point));
+    geometry.radius / libm::tan(geometry.interior_angle / 2.0)
+}
+
+#[test]
+fn enlarging_an_existing_fillet_stops_at_the_other_fillet() {
+    let mut layer = rounded_pair(30.0, 30.0);
+
+    round(&mut layer, "p0", 1_000.0).unwrap();
+
+    // The other fillet starts 70 along the edge, so 98% of that is the most this one takes.
+    let first = geometry(corner(&layer, "p0"));
+    assert!(
+        (first.radius - 70.0 * MAX_SETBACK_SHARE).abs() < 1e-6,
+        "{}",
+        first.radius
+    );
+    assert!((first.max_radius - first.radius).abs() < 1e-6);
+    assert!(straight_span(&layer) > 0.0, "{}", straight_span(&layer));
+    assert!((geometry(corner(&layer, "p1")).radius - 30.0).abs() < 1e-6);
+}
+
+#[test]
+fn sharpening_one_of_two_fillets_lets_the_other_grow_again() {
+    let mut layer = rounded_pair(60.0, 1_000.0);
+    let stopped = geometry(corner(&layer, "p1"));
+    assert!((stopped.radius - 40.0 * MAX_SETBACK_SHARE).abs() < 1e-6);
+
+    round(&mut layer, "p0", 0.0).unwrap();
+    round(&mut layer, "p1", 1_000.0).unwrap();
+
+    let freed = geometry(corner(&layer, "p1"));
+    assert!(
+        (freed.radius - 100.0 * MAX_SETBACK_SHARE).abs() < 1e-6,
+        "{}",
+        freed.radius
+    );
+    assert!(freed.radius > stopped.radius);
+    assert_eq!(
+        corner(&layer, "p0"),
+        Corner::Sharp {
+            geometry: geometry(corner(&layer, "p0"))
+        }
+    );
+}
+
+#[test]
+fn a_distinctly_short_shared_edge_keeps_a_span_between_the_fillets() {
+    let short = polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 100.0), (0.0, 100.0)]);
+
+    let layer = rounded_pair_of(short, 1_000.0, 1_000.0);
+
+    assert!((setback(&layer, "p0") - 10.0 * MAX_SETBACK_SHARE).abs() < 1e-6);
+    let second = setback(&layer, "p1");
+    assert!(second >= MIN_SETBACK, "{second}");
+    assert!((second - 0.2 * MAX_SETBACK_SHARE).abs() < 1e-6, "{second}");
+    assert!(straight_span(&layer) > 0.0, "{}", straight_span(&layer));
+    assert!(matches!(corner(&layer, "p1"), Corner::Round { .. }));
+}
+
+#[test]
+fn fillets_at_unequal_angles_share_their_edge_by_setback() {
+    // A trapezoid: a right angle at p0 and an acute one at p1, joined by the 100-long bottom edge.
+    let trapezoid = polygon(&[(0.0, 0.0), (100.0, 0.0), (60.0, 80.0), (0.0, 80.0)]);
+
+    let layer = rounded_pair_of(trapezoid, 1_000.0, 1_000.0);
+
+    // The left edge (80) limits p0, which leaves 21.6 of the bottom edge for p1.
+    assert!((setback(&layer, "p0") - 80.0 * MAX_SETBACK_SHARE).abs() < 1e-6);
+    let leftover = 100.0 - 80.0 * MAX_SETBACK_SHARE;
+    assert!((setback(&layer, "p1") - leftover * MAX_SETBACK_SHARE).abs() < 1e-6);
+    assert!(geometry(corner(&layer, "p1")).interior_angle < PI / 2.0);
+    assert!(straight_span(&layer) > 0.0, "{}", straight_span(&layer));
+}
+
+#[test]
+fn a_curved_flank_makes_the_neighbouring_fillets_unsupported_and_refuses_edits() {
+    let mut layer = rounded_pair(30.0, 30.0);
+    // The straight flank between the fillets turns into a curve's end.
+    layer
+        .contours_iter_mut()
+        .next()
+        .unwrap()
+        .get_point_mut(&id("a-end"))
+        .unwrap()
+        .set_point_type(PointType::OffCurve);
+    let before = contour_of(&layer).clone();
+
+    for point in ["p0", "p1"] {
+        assert_eq!(corner(&layer, point), Corner::Unsupported, "{point}");
+        let result = round(&mut layer, point, 50.0);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::ContourEdit(ContourEditError::UnsupportedCorner(
+                    _
+                )))
+            ),
+            "{point}: {result:?}"
+        );
+    }
+    assert_eq!(contour_of(&layer), &before);
 }
 
 /// A closed polygon of `count` corners on a circle of radius `scale`.

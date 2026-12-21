@@ -207,6 +207,8 @@ impl ContourShape {
         let control_in = self.step(first, 1)?;
         let control_out = self.step(control_in, 1)?;
         let shape_holds = self.step(control_out, 1)? == last
+            && self.is_on_curve(first)
+            && self.is_on_curve(last)
             && self.is_on_curve(before)
             && self.is_on_curve(after)
             && self.is_off_curve(control_in)
