@@ -1472,21 +1472,16 @@ export class Font {
    * The `target` layer's points, anchors and components for `ids` in
    * `reference`, each in the order given, as the window's engine matches the
    * two layers (shift-font's `LayerMatch::counterparts`), unsaved edits
-   * included. A synchronous read: the engine loads the glyph first if it has
-   * not yet.
+   * included. A synchronous read that loads nothing, so it is safe in a
+   * computed: the glyph must be loaded first ({@link preloadLaidOut}).
    *
    * @returns null when the layers don't match completely, or there is no
    * engine, as in a preview.
-   * @throws When no glyph owns `reference`, the engine's store cannot answer,
-   * or the engine cannot match the layers (layers of two glyphs, an id
-   * `reference` lacks).
+   * @throws When the glyph is not loaded, or the engine cannot match the
+   * layers (an unknown layer, layers of two glyphs, an id `reference` lacks).
    */
   counterparts(reference: LayerId, target: LayerId, ids: Counterparts): Counterparts | null {
-    const engine = this.#store.engine;
-    const glyphId = this.#store.glyphIdForLayer(reference);
-    if (!glyphId) throw new Error(`no glyph owns layer ${reference}`);
-
-    return engine.counterparts(glyphId, reference, target, ids);
+    return this.#store.engine.counterparts(reference, target, ids);
   }
 
   /**
@@ -1494,19 +1489,16 @@ export class Font {
    * with that corner's point there, the edited drawing first, as shift-font
    * decides (`Font::corner_targets`): every drawing of the glyph that
    * interpolates must match, line up with and agree on the corner. A
-   * synchronous read: the engine loads the glyph first if it has not.
+   * synchronous read that loads nothing, so it is safe in a computed: the
+   * glyph must be loaded first ({@link preloadLaidOut}).
    *
    * @returns null when some drawing cannot take part, so the corner is
    * edited in none.
-   * @throws When no glyph owns `layerId`, the engine is not open, or it cannot
+   * @throws When a drawing is not loaded, the engine is not open, or it cannot
    * read the corner.
    */
   cornerTargets(layerId: LayerId, pointId: PointId): readonly CornerTarget[] | null {
-    const engine = this.#store.engine;
-    const glyphId = this.#store.glyphIdForLayer(layerId);
-    if (!glyphId) throw new Error(`no glyph owns layer ${layerId}`);
-
-    const read = engine.cornerTargets(glyphId, layerId, pointId);
+    const read = this.#store.engine.cornerTargets(layerId, pointId);
     return read.kind === "targets" ? read.targets : null;
   }
 
@@ -1765,8 +1757,10 @@ export class Font {
 
   /**
    * Loads into the window's engine the glyphs a layout listed as unloaded;
-   * readers of {@link layoutText} then lay out again. Nothing without an
-   * engine.
+   * readers of {@link layoutText} then lay out again. It also loads what the
+   * engine reads of a glyph being edited ({@link counterparts},
+   * {@link cornerTargets}), which load nothing themselves. Nothing without an
+   * engine. Call it from a method or an effect, never a computed.
    *
    * @throws When the engine's store cannot answer.
    */

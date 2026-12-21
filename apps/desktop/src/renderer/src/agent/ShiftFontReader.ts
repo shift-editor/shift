@@ -234,11 +234,12 @@ export class ShiftFontReader {
     target: LayerSelector,
     ids: Counterparts,
   ): Counterparts | null {
-    return this.#font.counterparts(
-      this.#select.layerId(reference),
-      this.#select.layerId(target),
-      ids,
-    );
+    const referenceId = this.#select.layerId(reference);
+    const glyphId = this.#font.glyphIdForLayer(referenceId);
+    if (!glyphId) throw new Error(`no glyph owns layer ${referenceId}`);
+
+    this.#font.preloadLaidOut([glyphId]);
+    return this.#font.counterparts(referenceId, this.#select.layerId(target), ids);
   }
 
   /** @throws {Error} as {@link getLayer} does, or when a component cannot resolve. */

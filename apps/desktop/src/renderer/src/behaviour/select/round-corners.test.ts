@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Point2D } from "@shift/geo";
 import { expectEdit } from "@/testing/expectEdit";
 import { rect } from "@/testing/fixtures";
-import { startEditorWith, useTestEditor } from "@/testing/fontFixture";
+import { useTestEditor } from "@/testing/fontFixture";
 import { WEIGHT } from "@/testing/fonts";
 import type { EditorTestSurface } from "@/testing/surface";
 
@@ -617,46 +617,87 @@ describe("a glyph drawn in several masters", () => {
     expect(await authoredMasters()).toEqual(previewed);
   });
 
-  it("refuses an edit from elsewhere that would stop the masters lining up while the dot is held, and still commits both", async () => {
-    const editor = await startEditorWith({ axes: [WEIGHT], sources: { Bold: { wght: 700 } } });
+  /** Holds a drag of the Regular corner's dot, 15 units along the bisector from where it rests. */
+  function holdDragOfRegularDot(): Point2D {
+    const widget = multiMaster.cornerWidget()!;
+    const to = { x: widget.position.x - 15, y: widget.position.y + 15 };
+    multiMaster.holdDragFrom(widget.position, to);
+    return to;
+  }
 
-    try {
-      editor.selectTool("select");
-      await editor.clickSource("Regular");
-      const regular = await editor.draw(REGULAR_SQUARE);
-      await editor.clickSource("Bold");
-      await editor.draw(BOLD_SQUARE);
-      await editor.clickSource("Regular");
-      editor.select([regular.corner]);
-      const widget = editor.cornerWidget()!;
-      const to = { x: widget.position.x - 15, y: widget.position.y + 15 };
-      editor.holdDragFrom(widget.position, to);
-      const previewed = {
-        regular: editor.drawnOutlineAt("Regular"),
-        bold: editor.drawnOutlineAt("Bold"),
-      };
-      const bold = await editor.layerAt("Bold");
+  it("ends the drag when an edit from elsewhere that keeps the masters compatible reaches one, and plans no radius from the changed drawing", async () => {
+    await drawBothMasters();
+    await dragRadiusTo(multiMaster, 20);
+    const rounded = await authoredMasters();
+    const to = holdDragOfRegularDot();
+    expect(multiMaster.drawnOutlineAt("Regular")).not.toEqual(rounded.regular);
 
-      // Another writer moves Bold's points one place along, so its contour starts elsewhere.
-      const points = bold.contours.flatMap((contour) => contour.points);
-      const moved = editor.movePointsFromElsewhere(
-        "Bold",
-        points.map((point, index) => {
-          const next = points[(index + 1) % points.length]!;
-          return { id: point.id, position: { x: next.x, y: next.y } };
-        }),
-      );
+    // Another writer makes Bold's fillet 30 where it was 20; the drag was at 20 in both.
+    const fillet = rounded.bold[0]!.points;
+    await multiMaster.movePointsFromElsewhere("Bold", [
+      { id: fillet[1]!.id, position: { x: 370, y: 100 } },
+      { id: fillet[2]!.id, position: { x: 386.5685, y: 100 } },
+      { id: fillet[3]!.id, position: { x: 400, y: 113.4315 } },
+      { id: fillet[4]!.id, position: { x: 400, y: 130 } },
+    ]);
+    const changedBold = (await multiMaster.layerAt("Bold")).contours;
+    expect(changedBold).not.toEqual(rounded.bold);
 
-      await expect(moved).rejects.toThrow(/starts, orders or runs its contours differently/);
-      expect(await editor.layerAt("Bold")).toEqual(bold);
+    // The gesture ended: Regular shows its accepted drawing and Bold the change, whatever frames follow.
+    expect(multiMaster.drawnOutlineAt("Regular")).toEqual(rounded.regular);
+    expect(multiMaster.drawnOutlineAt("Bold")).toEqual(changedBold);
+    multiMaster.moveHeldTo({ x: to.x - 10, y: to.y + 10 });
+    expect(multiMaster.drawnOutlineAt("Regular")).toEqual(rounded.regular);
+    expect(multiMaster.drawnOutlineAt("Bold")).toEqual(changedBold);
 
-      await editor.releaseAt(to);
+    await multiMaster.releaseAt(to);
 
-      expect((await editor.layerAt("Regular")).contours).toEqual(previewed.regular);
-      expect((await editor.layerAt("Bold")).contours).toEqual(previewed.bold);
-    } finally {
-      await editor.close();
-    }
+    expect(await authoredMasters()).toEqual({ regular: rounded.regular, bold: changedBold });
+  });
+
+  it("ends the drag when an edit from elsewhere stops the masters lining up, which it accepts", async () => {
+    await drawBothMasters();
+    const sharp = await authoredMasters();
+    const to = holdDragOfRegularDot();
+
+    // Another writer moves Bold's points one place along, so its contour starts elsewhere.
+    const points = sharp.bold.flatMap((contour) => contour.points);
+    await multiMaster.movePointsFromElsewhere(
+      "Bold",
+      points.map((point, index) => {
+        const next = points[(index + 1) % points.length]!;
+        return { id: point.id, position: { x: next.x, y: next.y } };
+      }),
+    );
+    const changedBold = (await multiMaster.layerAt("Bold")).contours;
+    expect(changedBold).not.toEqual(sharp.bold);
+
+    expect(multiMaster.drawnOutlineAt("Regular")).toEqual(sharp.regular);
+    expect(multiMaster.drawnOutlineAt("Bold")).toEqual(changedBold);
+
+    await multiMaster.releaseAt(to);
+
+    expect(await authoredMasters()).toEqual({ regular: sharp.regular, bold: changedBold });
+  });
+
+  it("keeps the change from elsewhere when the drag it ended is canceled", async () => {
+    await drawBothMasters();
+    await dragRadiusTo(multiMaster, 20);
+    const rounded = await authoredMasters();
+    holdDragOfRegularDot();
+
+    const fillet = rounded.bold[0]!.points;
+    await multiMaster.movePointsFromElsewhere("Bold", [
+      { id: fillet[4]!.id, position: { x: 400, y: 125 } },
+    ]);
+    const changedBold = (await multiMaster.layerAt("Bold")).contours;
+
+    multiMaster.cancelGesture();
+    await multiMaster.settle();
+
+    expect(multiMaster.drawnOutlineAt("Regular")).toEqual(rounded.regular);
+    expect(multiMaster.drawnOutlineAt("Bold")).toEqual(changedBold);
+    expect(await authoredMasters()).toEqual({ regular: rounded.regular, bold: changedBold });
   });
 
   it("shows no dot when only one master has the corner rounded", async () => {

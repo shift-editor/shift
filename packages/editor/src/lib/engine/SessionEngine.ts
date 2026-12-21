@@ -444,23 +444,14 @@ export class SessionEngine implements FontEngine {
     this.#changed(LAYERS_CHANGE);
   }
 
-  counterparts(
-    glyphId: GlyphId,
-    reference: LayerId,
-    target: LayerId,
-    ids: Counterparts,
-  ): Counterparts | null {
-    const session = this.#require();
-    // Loading a glyph changes nothing a reader holds, so no revision changes.
-    session.preload([glyphId]);
-    return session.counterparts(reference, target, ids);
+  counterparts(reference: LayerId, target: LayerId, ids: Counterparts): Counterparts | null {
+    // A read: it loads nothing, so it is safe in a computed. Load the glyph first with `preload`.
+    return this.#require().counterparts(reference, target, ids);
   }
 
-  cornerTargets(glyphId: GlyphId, layer: LayerId, point: PointId): CornerRead {
-    const session = this.#require();
-    // Loading a glyph changes nothing a reader holds, so no revision changes.
-    session.preload([glyphId]);
-    return session.cornerTargets(layer, point);
+  cornerTargets(layer: LayerId, point: PointId): CornerRead {
+    // A read: it loads nothing, so it is safe in a computed. Load the glyph first with `preload`.
+    return this.#require().cornerTargets(layer, point);
   }
 
   newAnchorName(layerIds: readonly LayerId[]): string {

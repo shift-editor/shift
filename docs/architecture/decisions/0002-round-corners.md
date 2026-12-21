@@ -94,11 +94,21 @@ plus two controls), which matters for interpolation across masters.
      begins (`Font::corner_targets`, read for the dot), and each frame's intent carries
      that verdict (`SetCornerRadius::verified`), so a frame only reads the corner in each
      drawing. A verdict that no longer names exactly the glyph's drawings is ignored and
-     they are checked again, and so is every frame after another change reaches one of
-     the drawings, which previews it afresh. The commit carries none: it checks the
-     drawings as the font has them then, and refuses if they stopped lining up. In the
-     window that cannot happen under a held gesture, since an edit that would break the
-     alignment fails when it arrives; shift-font's tests pin the commit's recheck.
+     they are checked again. The commit carries none: it checks the drawings as the font
+     has them then, and refuses if they stopped lining up; shift-font's tests pin that
+     recheck.
+   - **Base change.** The radius policy is frozen at pointer-down: the other layers' radii
+     come from the drawings as the gesture began, so a frame can only be planned against
+     that base. When any other change reaches a layer the gesture holds (an edit from
+     elsewhere, an echo, undo), the gesture ends rather than re-planning from the changed
+     drawings: every held layer shows its base again, the changed one as the change left
+     it, nothing is recorded, and the rest of the drag is ignored (`GlyphLayerEdit.isOpen`
+     turns false and the tool abandons the gesture). The policy is not carried into Rust.
+     If replaying any other edit on a changed base throws, `GlyphLayerState` shows what it
+     showed before and keeps the base it had, so a cancel never restores the refused state.
+   - **Loading.** `Font::corner_targets` and `counterparts` read the engine without loading
+     the glyph, so the dot's computed stays pure; the editor loads the edited glyph into
+     the engine in an effect (`editor.loadEdited`).
    - **Staging.** Each frame copies only the target layers, edits the copies, and swaps
      them in together (`Font::replace_layers`) only when every one came out as planned,
      rather than editing a copy of the whole font. Their identities move in the index by

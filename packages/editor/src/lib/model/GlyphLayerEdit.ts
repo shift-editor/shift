@@ -51,11 +51,6 @@ export class GlyphLayerEdit {
   readonly #positions = new Map<string, GlyphLayerPosition>();
   readonly #closedContours = new Set<ContourId>();
   #cornerRadius: CornerRadiusRequest | null = null;
-  /**
-   * Whether the drawings are still as the gesture checked them. Another change reaching one of them
-   * ends that, and so does the commit, so both have shift-font check them again.
-   */
-  #checkedAtStart = true;
   #closed = false;
 
   /**
@@ -156,6 +151,11 @@ export class GlyphLayerEdit {
     }
   }
 
+  /** Whether the edit can still take steps: it is not finished, canceled, or ended by another change. */
+  get isOpen(): boolean {
+    return !this.#closed;
+  }
+
   closeContour(contourId: ContourId): void {
     this.#step(() => this.#closedContours.add(contourId));
   }
@@ -175,7 +175,7 @@ export class GlyphLayerEdit {
     // The layer draws the moved positions itself; text lays out from them
     // in the window's engine.
     this.#glyphLayer.previewInText(() => {
-      this.#structuralSteps();
+      this.#structuralSteps(true);
       this.#glyphLayer.applyPositionPatch([...this.#positions.values()]);
     });
   }
@@ -183,14 +183,13 @@ export class GlyphLayerEdit {
   finish(label: string): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#checkedAtStart = false;
 
     this.#glyphLayer.transaction(label, () => {
       batch(() => {
         // Every base is back before the steps run, so the commit starts from the layers as they began.
         for (const { state } of this.#companions) state.finishEdit(() => {});
         this.#state.finishEdit(() => {
-          this.#structuralSteps();
+          this.#structuralSteps(false);
           const positions = [...this.#positions.values()];
           if (positions.length > 0) this.#glyphLayer.applyPositionPatch(positions);
         });
@@ -207,9 +206,22 @@ export class GlyphLayerEdit {
     });
   }
 
-  /** Shows the gesture again on a base another change has reached, which it no longer knows to line up. */
+  /**
+   * Answers another change reaching one of the edit's layers.
+   *
+   * @remarks
+   * A corner radius is planned once, from the drawings as the gesture began, and every frame
+   * replays that plan, so a base that has changed would have it plan radii from the changed
+   * drawings. The gesture ends instead: every layer shows its base again, the changed one as the
+   * change left it, and {@link GlyphLayerEdit.isOpen} turns false. Other edits show themselves
+   * again on the new base.
+   */
   #reapply(): void {
-    this.#checkedAtStart = false;
+    if (this.#cornerRadius) {
+      this.cancel();
+      return;
+    }
+
     this.#preview();
   }
 
@@ -228,13 +240,18 @@ export class GlyphLayerEdit {
   #preview(): void {
     const others = this.#companions.map((companion) => companion.layer);
     batch(() => {
-      this.#glyphLayer.previewAcross(() => this.#structuralSteps(), others);
+      this.#glyphLayer.previewAcross(() => this.#structuralSteps(true), others);
       this.#state.patchPositions([...this.#positions.values()]);
     });
   }
 
-  /** The gesture's contours, points, anchors, smoothness and closings, as the commit sends them. */
-  #structuralSteps(): void {
+  /**
+   * The gesture's contours, points, anchors, smoothness and closings, as the commit sends them.
+   *
+   * @param checked - Whether a corner radius carries the drawings the gesture checked when it began;
+   *   the commit has shift-font check them again.
+   */
+  #structuralSteps(checked: boolean): void {
     for (const [contourId, closed] of this.#contours) {
       this.#glyphLayer.addContourSeed(contourId, closed);
     }
@@ -250,7 +267,7 @@ export class GlyphLayerEdit {
     }
     if (this.#cornerRadius) {
       const { pointId, radius, ids, verified } = this.#cornerRadius;
-      this.#glyphLayer.setCornerRadius(pointId, radius, ids, this.#checkedAtStart ? verified : []);
+      this.#glyphLayer.setCornerRadius(pointId, radius, ids, checked ? verified : []);
     }
   }
 

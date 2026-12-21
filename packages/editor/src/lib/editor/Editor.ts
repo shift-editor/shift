@@ -275,6 +275,7 @@ export class Editor {
   readonly #editedGlyphCell: Signal<EditedGlyph | null>;
   /** Loads the swap the edited glyph draws here when it is not loaded yet. */
   readonly #swapLoadEffect: Effect;
+  readonly #engineLoadEffect: Effect;
 
   #clipboard: Clipboard;
 
@@ -499,6 +500,21 @@ export class Editor {
         }
       },
       { name: "editor.loadSwap" },
+    );
+    // The engine's reads of a glyph being edited (counterparts, corner targets) load nothing, so
+    // computeds can use them; the glyph is loaded here, when the scene shows it.
+    this.#engineLoadEffect = effect(
+      () => {
+        const edited = this.#editedGlyphCell.value;
+        if (!edited) return;
+
+        try {
+          this.font.preloadLaidOut([edited.drawnGlyphId]);
+        } catch (error) {
+          console.warn("engine preload of the edited glyph failed", error);
+        }
+      },
+      { name: "editor.loadEdited" },
     );
 
     this.#cursorEffect = effect(
@@ -3035,6 +3051,7 @@ export class Editor {
     this.#events.emit("destroying");
     this.#cursorEffect.dispose();
     this.#swapLoadEffect.dispose();
+    this.#engineLoadEffect.dispose();
     this.nodeDefinition("glyph").outlines.dispose();
     this.#renderer.destroy();
     this.#toolManager.dispose();

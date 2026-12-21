@@ -96,6 +96,12 @@ export class CornerRadiusDrag implements SelectBehavior {
     const session = this.#session;
     if (!session) return false;
 
+    // Another change reached a drawing mid-gesture, which ended the edit.
+    if (!session.edit.isOpen) {
+      this.#abandon(ctx);
+      return true;
+    }
+
     const pointer = ctx.editor.toLocal(session.node, event.coords.scene);
     const requested = requestedRadius(session.corner, session.pressed, pointer);
     const accepted = session.edit.setCornerRadius(
@@ -174,7 +180,7 @@ export class CornerRadiusDrag implements SelectBehavior {
     return active ? acceptedRadius(active) : null;
   }
 
-  /** Drops the gesture and its preview, for a corner shift-font no longer recognises. */
+  /** Drops the gesture and its preview, for a corner shift-font no longer recognises or a drawing another change reached. */
   #abandon(ctx: ToolContext<SelectState, Select>): void {
     this.#session?.edit.cancel();
     if (this.#done) this.#done();

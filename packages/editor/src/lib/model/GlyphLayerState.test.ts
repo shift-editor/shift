@@ -201,3 +201,42 @@ describe("glyph layer geometry follows coordinate patches", () => {
     subscription.dispose();
   });
 });
+
+describe("an edit whose replay on a new base fails", () => {
+  it("shows the layer and keeps the base it had, so canceling restores the state before the change", () => {
+    const state = new GlyphLayerState(layerState());
+    const before = Array.from(state.state.values);
+    state.beginEdit(() => {
+      throw new Error("replay refused");
+    });
+
+    expect(() => state.replaceValues(new Float64Array([500, 10, 20, 31, 41, 300, 400]))).toThrow(
+      "replay refused",
+    );
+    expect(Array.from(state.state.values)).toEqual(before);
+    expect(Array.from(state.editBaseCell.peek()!.values)).toEqual(before);
+
+    state.cancelEdit();
+    expect(Array.from(state.state.values)).toEqual(before);
+  });
+
+  it("restores the patched positions it showed, not the refused ones, when the edit is canceled", () => {
+    const state = new GlyphLayerState(layerState());
+    let refusing = false;
+    state.beginEdit(() => {
+      if (refusing) throw new Error("replay refused");
+    });
+    state.patchPositions([{ kind: "point", id: pointId(2), x: 75, y: 125 }]);
+    const shown = Array.from(state.state.values);
+
+    refusing = true;
+    expect(() => state.replaceValues(new Float64Array([500, 10, 20, 31, 41, 300, 400]))).toThrow(
+      "replay refused",
+    );
+
+    expect(Array.from(state.state.values)).toEqual(shown);
+
+    state.cancelEdit();
+    expect(Array.from(state.state.values)).toEqual(Array.from(layerState().values));
+  });
+});
