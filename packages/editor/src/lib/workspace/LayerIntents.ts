@@ -28,6 +28,7 @@ import type {
   SetComponentTransforms,
   SetContourStart,
   SetPointSmooth,
+  SetCornerRadius,
   SetPositions,
   SetXAdvance,
   TransformLayer,
@@ -90,6 +91,13 @@ export class LayerIntents<TResult = PendingEditId> {
     return this.#sink({
       kind: "setPointSmooth",
       setPointSmooth: { layerId: this.#layerId, ...payload },
+    });
+  }
+
+  setCornerRadius(payload: Payload<SetCornerRadius>): TResult {
+    return this.#sink({
+      kind: "setCornerRadius",
+      setCornerRadius: { layerId: this.#layerId, ...payload },
     });
   }
 

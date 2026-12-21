@@ -59,7 +59,7 @@ tools/
     createContext.ts     — ToolName, ToolState, BUILT_IN_TOOL_IDS
   hand/                  — canvas panning (createBehavior style)
   pen/                   — bezier curve drawing (class-based behaviors)
-  select/                — selection, translate/resize/rotate/bend; TranslateInteraction owns movement
+  select/                — selection, translate/resize/rotate/bend/corner radius; TranslateInteraction owns movement
   shape/                 — ShapeTool interaction; Shape interface with Rectangle/Ellipse authoring templates
   text/                  — text run editing
   spacing/
@@ -222,6 +222,10 @@ Tools can implement up to three rendering hooks, each tied to a different redraw
 - `drawOverlay(canvas)` — layer 2, redraws every mouse move (e.g. selection marquee, pen preview).
 
 All three receive a `Canvas` instance.
+
+### Corner radius widget
+
+`CornerWidget` (a `CanvasItem` on the Select tool) draws a dot inside the selected corner when exactly one point is selected, it sits on the edited layer, and the font has one master (phase 1 of ADR 0002). `cornerAt` from `@shift/glyph-state` asks shift-font whether the point is a sharp line–line corner or an end of a recognised fillet; anything else shows no dot. The dot sits on the bisector at `r / sin(α/2)` from the vertex plus a screen-sized rest offset. `CornerRadiusDrag` runs before Selection, Resize, Rotate, BendCurve and Translate: a press on the dot starts it, the radius follows pointer motion along the bisector from where it went down (clamped to `[0, maxRadius]`), and each frame replaces one `GlyphLayerEdit.setCornerRadius` request that the engine replays against the base (`SetCornerRadius` intent; point ids minted once per gesture). Finishing is one undo entry, ending at the starting radius records none, and `ctx.onCancel` restores the base.
 
 ### Line upgrade preview
 

@@ -9,7 +9,8 @@ use kurbo::{CubicBez, Line, ParamCurve, PathSeg, Point as KurboPoint, QuadBez};
 use crate::curve_fit::{CurveFitError, fit_cubic, fit_quadratic};
 use crate::error::{CoreError, CoreResult, Require};
 use crate::{
-    Contour, ContourId, GlyphLayer, Point, PointId, PointType, SegmentIndexIter, SegmentIndices,
+    Contour, ContourId, GlyphId, GlyphLayer, Point, PointId, PointType, SegmentIndexIter,
+    SegmentIndices,
 };
 
 /// Which of the edit options in this module and `point_arrange` a name
@@ -130,6 +131,15 @@ pub enum ContourEditError {
 
     #[error("contour {0} needs two on-curve points to close")]
     TooFewOnCurvePoints(ContourId),
+
+    #[error("point {0} is not a corner between two lines that can be rounded")]
+    UnsupportedCorner(PointId),
+
+    #[error("a corner radius is a number, not {0}")]
+    NonFiniteRadius(f64),
+
+    #[error("glyph {0} has more than one master, and corner radii edit a single master")]
+    CornerNeedsOneMaster(GlyphId),
 }
 
 impl GlyphLayer {

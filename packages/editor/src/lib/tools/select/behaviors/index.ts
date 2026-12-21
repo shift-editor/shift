@@ -12,3 +12,4 @@ export { SegmentDoubleClick } from "./SegmentDoubleClick";
 export { NodeDoubleClick } from "./NodeDoubleClick";
 export { SelectHover } from "./SelectHover";
 export { RefuseReadOnlyEdit } from "./RefuseReadOnlyEdit";
+export { CornerRadiusDrag } from "./CornerRadiusDrag";

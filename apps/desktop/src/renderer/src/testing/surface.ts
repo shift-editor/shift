@@ -167,6 +167,16 @@ export interface DrawnOutlineIds {
   readonly open: number | null;
 }
 
+/** The corner-radius dot the Select tool shows inside a selected corner. */
+export interface CornerWidgetRead {
+  /** Where the dot sits, in glyph-local units. */
+  readonly position: Point2D;
+  /** The corner's radius now; zero while it is sharp. */
+  readonly radius: number;
+  /** The largest radius the corner's edges allow. */
+  readonly maxRadius: number;
+}
+
 // The read types tests see beyond {@link EditorReads}'s. Each aliases the
 // `@shift/runtime` (or app reader) type agents read; tests import these,
 // never the runtime or `agent/`.
@@ -245,6 +255,8 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
    * {@link releaseAt} carry it on.
    */
   holdDragFrom(from: Point2D, to: Point2D, modifiers?: Modifiers): void;
+  /** Moves the pointer, still held down, to glyph-local `to`. */
+  moveHeldTo(to: Point2D, modifiers?: Modifiers): void;
   /** Drags point `id` by `by` in glyph units, as the pointer does, and waits for the edit. */
   dragPoint(id: PointId, by: Point2D, modifiers?: Modifiers): Promise<void>;
   /** Starts dragging point `id` by `by` and holds it before release, so the edit is only previewed. */
@@ -704,6 +716,8 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   targetAt(position: Point2D): string;
   /** How near, in the open glyph's units, the pointer must come to hit something. Test-only: not agent data. */
   hitDistance(): number;
+  /** The Select tool's corner-radius dot; null when it shows none. Test-only. */
+  cornerWidget(): CornerWidgetRead | null;
   /** How many canvas units one screen pixel spans at the current zoom. Test-only. */
   pixelSize(): number;
   /** The zoom level. Test-only: not agent data. */

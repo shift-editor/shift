@@ -127,6 +127,7 @@ import type {
   AxisFixture,
   AxisLocation,
   CanvasFrame,
+  CornerWidgetRead,
   DrawnGlyph,
   DrawnOutlineIds,
   DrawOptions,
@@ -870,6 +871,11 @@ export class TestEditor extends Editor implements EditorTestSurface {
 
   holdDragFrom(from: Point2D, to: Point2D, modifiers?: Modifiers): void {
     this.#holdDrag(this.#dragBetween(from, to, modifiers));
+  }
+
+  moveHeldTo(to: Point2D, modifiers?: Modifiers): void {
+    const screen = this.localToScreen(to);
+    this.pointerMove(screen.x, screen.y, modifiers);
   }
 
   async doubleClickAt(position: Point2D, modifiers?: Modifiers): Promise<void> {
@@ -1823,6 +1829,17 @@ export class TestEditor extends Editor implements EditorTestSurface {
 
   pixelSize(): number {
     return this.camera.screenToSceneDistance(1);
+  }
+
+  cornerWidget(): CornerWidgetRead | null {
+    const props = this.toolIf("select")?.cornerWidget.propsSnapshot();
+    if (!props) return null;
+
+    return {
+      position: props.center,
+      radius: props.corner.radius,
+      maxRadius: props.corner.maxRadius,
+    };
   }
 
   zoomLevel(): number {

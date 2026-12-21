@@ -1,0 +1,385 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Point2D } from "@shift/geo";
+import { expectEdit } from "@/testing/expectEdit";
+import { rect } from "@/testing/fixtures";
+import { useTestEditor } from "@/testing/fontFixture";
+import { WEIGHT } from "@/testing/fonts";
+import type { EditorTestSurface } from "@/testing/surface";
+
+// The bottom-right corner of a 200 square is a right angle at (300, 100),
+// with its bisector running up and to the left.
+const SQUARE = { contours: [rect(100, 100, 200, 200, { bottomRight: "corner" })] };
+const TOWARD_INSIDE = { x: -Math.SQRT1_2, y: Math.SQRT1_2 };
+const HALF_ANGLE_SINE = Math.SQRT1_2;
+
+const SHARP_TYPES = ["onCurve", "onCurve", "onCurve", "onCurve"];
+const ROUNDED_TYPES = [
+  "onCurve",
+  "onCurve",
+  "offCurve",
+  "offCurve",
+  "onCurve",
+  "onCurve",
+  "onCurve",
+];
+
+const editor = useTestEditor();
+beforeEach(() => {
+  editor.selectTool("select");
+});
+
+/** The point types of the confirmed outline, in contour order. */
+async function pointTypes(surface: EditorTestSurface): Promise<string[]> {
+  const outline = await surface.outline();
+  return outline.flatMap((contour) => contour.points.map((point) => point.pointType));
+}
+
+/** Drags the corner's dot so the radius becomes `radius`, as a user pulling it along the bisector. */
+async function dragRadiusTo(surface: EditorTestSurface, radius: number): Promise<void> {
+  const widget = surface.cornerWidget();
+  if (!widget) throw new Error("no corner widget to drag");
+
+  const along = (radius - widget.radius) / HALF_ANGLE_SINE;
+  const to: Point2D = {
+    x: widget.position.x + TOWARD_INSIDE.x * along,
+    y: widget.position.y + TOWARD_INSIDE.y * along,
+  };
+  await surface.dragFrom(widget.position, to);
+}
+
+/** The outline one undo step back, with that step redone afterwards. */
+async function previousOutline(): Promise<Awaited<ReturnType<typeof editor.outline>>> {
+  await editor.undo();
+  const outline = await editor.outline();
+  await editor.redo();
+  return outline;
+}
+
+/** Draws the square and selects its bottom-right corner. */
+async function drawAndSelectCorner() {
+  const ids = await editor.draw(SQUARE);
+  editor.select([ids.corner]);
+  return ids;
+}
+
+describe("dragging a corner's dot rounds the corner", () => {
+  it("rounds a sharp corner, as one undoable edit that survives reopening", async () => {
+    const { corner } = await drawAndSelectCorner();
+
+    await expectEdit(
+      editor,
+      (e) => dragRadiusTo(e, 20),
+      async (e) => {
+        expect(await e.point(corner)).toBeNear({ x: 280, y: 100 });
+        expect(await pointTypes(e)).toEqual(ROUNDED_TYPES);
+      },
+    );
+  });
+
+  it("shows the dot inside a sharp corner, and none without a selection", async () => {
+    const { corner } = await drawAndSelectCorner();
+
+    expect(editor.cornerWidget()).toMatchObject({
+      radius: 0,
+      position: {
+        x: expect.closeTo(300 - 16 * Math.SQRT1_2, 3),
+        y: expect.closeTo(100 + 16 * Math.SQRT1_2, 3),
+      },
+    });
+
+    editor.select([]);
+    expect(editor.cornerWidget()).toBeNull();
+    expect(await editor.point(corner)).toBeNear({ x: 300, y: 100 });
+  });
+
+  it("follows the pointer from where it went down, without jumping", async () => {
+    const { corner } = await drawAndSelectCorner();
+    const widget = editor.cornerWidget()!;
+
+    // Pressing 5 units off the dot's centre and moving 10 along the bisector adds 10·sin 45° of radius.
+    const pressed = { x: widget.position.x + 3, y: widget.position.y + 4 };
+    const to = { x: pressed.x - 10 * Math.SQRT1_2, y: pressed.y + 10 * Math.SQRT1_2 };
+    await editor.dragFrom(pressed, to);
+
+    expect(editor.cornerWidget()).toMatchObject({
+      radius: expect.closeTo(10 * HALF_ANGLE_SINE, 6),
+    });
+    expect(await editor.point(corner)).toBeNear({ x: 300 - 10 * HALF_ANGLE_SINE, y: 100 });
+  });
+
+  it("makes a rounded corner bigger, then smaller", async () => {
+    const { corner } = await drawAndSelectCorner();
+    await dragRadiusTo(editor, 20);
+
+    await dragRadiusTo(editor, 40);
+    expect(await editor.point(corner)).toBeNear({ x: 260, y: 100 });
+    expect(editor.cornerWidget()).toMatchObject({ radius: expect.closeTo(40, 6) });
+
+    await dragRadiusTo(editor, 10);
+    expect(await editor.point(corner)).toBeNear({ x: 290, y: 100 });
+    expect(editor.cornerWidget()).toMatchObject({ radius: expect.closeTo(10, 6) });
+    expect(await pointTypes(editor)).toEqual(ROUNDED_TYPES);
+  });
+
+  it("restores the sharp corner at radius zero", async () => {
+    const { corner } = await drawAndSelectCorner();
+    await dragRadiusTo(editor, 20);
+
+    await expectEdit(
+      editor,
+      (e) => dragRadiusTo(e, 0),
+      async (e) => {
+        expect(await e.point(corner)).toBeNear({ x: 300, y: 100 });
+        expect(await pointTypes(e)).toEqual(SHARP_TYPES);
+      },
+    );
+  });
+
+  it("leaves the dot at rest on the restored corner", async () => {
+    await drawAndSelectCorner();
+    await dragRadiusTo(editor, 20);
+
+    await dragRadiusTo(editor, 0);
+
+    expect(editor.cornerWidget()).toMatchObject({ radius: 0 });
+  });
+
+  it("stops at the largest radius the edges allow", async () => {
+    // Taller than the square, so the dot at the largest radius clears the far corners and stays visible.
+    const { corner } = await editor.draw({
+      contours: [rect(100, 100, 200, 400, { bottomRight: "corner" })],
+    });
+    editor.select([corner]);
+
+    await dragRadiusTo(editor, 10_000);
+
+    const widget = editor.cornerWidget()!;
+    expect(widget.radius).toBeCloseTo(widget.maxRadius, 6);
+    expect(widget.maxRadius).toBeLessThan(200);
+  });
+
+  it("previews while held and puts the corner back when canceled", async () => {
+    await drawAndSelectCorner();
+    const before = await editor.outline();
+    const widget = editor.cornerWidget()!;
+
+    editor.holdDragFrom(widget.position, {
+      x: widget.position.x - 20,
+      y: widget.position.y + 20,
+    });
+    expect(editor.drawnOutline().flatMap((contour) => contour.points)).toHaveLength(7);
+
+    editor.cancelGesture();
+    await editor.settle();
+
+    expect(await editor.outline()).toEqual(before);
+    expect(editor.drawnOutline()).toEqual(before);
+  });
+
+  it("keeps the same point ids from every preview frame through the commit", async () => {
+    await drawAndSelectCorner();
+    const widget = editor.cornerWidget()!;
+    const pulledBy = (along: number): Point2D => ({
+      x: widget.position.x + TOWARD_INSIDE.x * along,
+      y: widget.position.y + TOWARD_INSIDE.y * along,
+    });
+    const pointIds = (outline: Awaited<ReturnType<typeof editor.outline>>) =>
+      outline.flatMap((contour) => contour.points.map((point) => point.id));
+
+    editor.holdDragFrom(widget.position, pulledBy(10));
+    const firstFrame = pointIds(editor.drawnOutline());
+    expect(firstFrame).toHaveLength(7);
+
+    for (const along of [20, 35, 15]) {
+      editor.moveHeldTo(pulledBy(along));
+      expect(pointIds(editor.drawnOutline())).toEqual(firstFrame);
+    }
+    await editor.releaseAt(pulledBy(15));
+
+    expect(pointIds(await editor.outline())).toEqual(firstFrame);
+  });
+
+  it("records nothing when the drag ends where it began", async () => {
+    await drawAndSelectCorner();
+    const sharp = await editor.outline();
+    await dragRadiusTo(editor, 20);
+
+    const widget = editor.cornerWidget()!;
+    editor.holdDragFrom(widget.position, { x: widget.position.x - 30, y: widget.position.y + 30 });
+    await editor.releaseAt(widget.position);
+    await editor.undo();
+
+    expect(await editor.outline()).toEqual(sharp);
+  });
+
+  it("keeps the corner sharp, selected and unrecorded when a held drag returns to a radius under the smallest fillet", async () => {
+    const { corner } = await drawAndSelectCorner();
+    await dragRadiusTo(editor, 20);
+    await dragRadiusTo(editor, 0);
+    const sharp = await editor.outline();
+    const before = await previousOutline();
+
+    const widget = editor.cornerWidget()!;
+    const pulledBy = (radius: number): Point2D => {
+      const along = radius / HALF_ANGLE_SINE;
+      return {
+        x: widget.position.x + TOWARD_INSIDE.x * along,
+        y: widget.position.y + TOWARD_INSIDE.y * along,
+      };
+    };
+
+    editor.holdDragFrom(widget.position, pulledBy(20));
+    expect(editor.drawnOutline().flatMap((contour) => contour.points)).toHaveLength(7);
+
+    editor.moveHeldTo(pulledBy(1e-6));
+    expect(editor.drawnOutline()).toEqual(sharp);
+
+    await editor.releaseAt(pulledBy(1e-6));
+
+    expect(editor.drawnOutline()).toEqual(sharp);
+    expect(await editor.outline()).toEqual(sharp);
+    expect(editor.cornerWidget()).toMatchObject({ radius: 0 });
+    expect(editor.selectionIds()).toEqual([corner]);
+
+    await editor.undo();
+    expect(await editor.outline()).toEqual(before);
+  });
+
+  it("keeps the selection and the dot when the dot is clicked without dragging", async () => {
+    const { corner } = await drawAndSelectCorner();
+    await dragRadiusTo(editor, 20);
+    await dragRadiusTo(editor, 0);
+    const sharp = await editor.outline();
+    const before = await previousOutline();
+    const widget = editor.cornerWidget()!;
+
+    await editor.clickAt(widget.position);
+
+    expect(editor.selectionIds()).toEqual([corner]);
+    expect(editor.cornerWidget()).toMatchObject({ radius: 0 });
+    expect(await editor.outline()).toEqual(sharp);
+
+    await editor.undo();
+    expect(await editor.outline()).toEqual(before);
+  });
+
+  it("hides the dot while a point sits under it, and a click there selects that point", async () => {
+    const { corner, under } = await editor.draw({
+      contours: [
+        rect(100, 100, 200, 200, { bottomRight: "corner" }),
+        rect(289, 111, 10, 10, { bottomLeft: "under" }),
+      ],
+    });
+    editor.select([corner]);
+
+    expect(editor.cornerWidget()).toBeNull();
+
+    await editor.clickAt({ x: 289, y: 111 });
+
+    expect(editor.selectionIds()).toEqual([under]);
+  });
+
+  it("adds the point under the dot to the selection on shift-click", async () => {
+    const { corner, under } = await editor.draw({
+      contours: [
+        rect(100, 100, 200, 200, { bottomRight: "corner" }),
+        rect(289, 111, 10, 10, { bottomLeft: "under" }),
+      ],
+    });
+    editor.select([corner]);
+
+    await editor.clickAt({ x: 289, y: 111 }, { shiftKey: true });
+
+    expect(editor.selectionIds()).toEqual([corner, under]);
+  });
+
+  it("leaves the selection and the corner alone on shift-click of the dot", async () => {
+    const { corner } = await drawAndSelectCorner();
+    const sharp = await editor.outline();
+    const widget = editor.cornerWidget()!;
+
+    await editor.clickAt(widget.position, { shiftKey: true });
+
+    expect(editor.selectionIds()).toEqual([corner]);
+    expect(editor.cornerWidget()).toMatchObject({ radius: 0 });
+    expect(await editor.outline()).toEqual(sharp);
+  });
+
+  it("changes nothing when the dot is double-clicked", async () => {
+    const { corner } = await drawAndSelectCorner();
+    const sharp = await editor.outline();
+    const widget = editor.cornerWidget()!;
+
+    await editor.doubleClickAt(widget.position);
+
+    expect(editor.selectionIds()).toEqual([corner]);
+    expect(await editor.outline()).toEqual(sharp);
+    expect(await editor.point(corner)).toMatchObject({ smooth: false });
+  });
+
+  it("still toggles smooth when the corner point itself is double-clicked", async () => {
+    const { corner } = await drawAndSelectCorner();
+
+    await editor.doubleClickAt({ x: 300, y: 100 });
+
+    expect(await editor.point(corner)).toMatchObject({ smooth: true });
+  });
+
+  it("shows no dot for a corner that was reshaped by hand", async () => {
+    const { corner } = await drawAndSelectCorner();
+    await dragRadiusTo(editor, 20);
+    const farEnd = (await editor.outline())[0]!.points[0]!.id;
+
+    await editor.dragPoint(farEnd, { x: 0, y: 30 });
+    editor.select([corner]);
+
+    expect(editor.cornerWidget()).toBeNull();
+  });
+
+  it("shows no dot with two points selected", async () => {
+    const { corner } = await editor.draw(SQUARE);
+    const other = (await editor.outline())[0]!.points[2]!.id;
+    editor.select([corner, other]);
+
+    expect(editor.cornerWidget()).toBeNull();
+  });
+});
+
+describe("an open contour's interior corner", () => {
+  const OPEN = { points: [[100, 100], { x: 300, y: 100, name: "corner" }, [300, 300]] } as const;
+
+  it("rounds, then sharpens back to its three points", async () => {
+    const { corner } = await editor.draw({ contours: [OPEN] });
+    editor.select([corner]);
+
+    await dragRadiusTo(editor, 20);
+
+    expect(await editor.point(corner)).toBeNear({ x: 280, y: 100 });
+    expect(await pointTypes(editor)).toEqual([
+      "onCurve",
+      "onCurve",
+      "offCurve",
+      "offCurve",
+      "onCurve",
+      "onCurve",
+    ]);
+    expect(await editor.outline()).toMatchObject([{ closed: false }]);
+
+    await dragRadiusTo(editor, 0);
+
+    expect(await editor.point(corner)).toBeNear({ x: 300, y: 100 });
+    expect(await pointTypes(editor)).toEqual(["onCurve", "onCurve", "onCurve"]);
+  });
+});
+
+describe("a font with several masters", () => {
+  const multiMaster = useTestEditor({ axes: [WEIGHT], sources: { Bold: { wght: 700 } } });
+
+  it("shows no corner dot, so no master can change shape alone", async () => {
+    multiMaster.selectTool("select");
+    const { corner } = await multiMaster.draw(SQUARE);
+    multiMaster.select([corner]);
+
+    expect(multiMaster.cornerWidget()).toBeNull();
+  });
+});

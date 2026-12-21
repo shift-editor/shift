@@ -8,11 +8,19 @@ import {
   type AnchorId,
   type AnchorSeed,
   type ContourId,
+  type CornerIds,
   type PointId,
   type PointSeed,
 } from "@shift/types";
 import type { GlyphLayer, GlyphLayerPosition, GlyphLayerPositions } from "./Glyph";
 import type { GlyphLayerState } from "./GlyphLayerState";
+
+/** The corner radius a gesture last asked for. */
+interface CornerRadiusRequest {
+  readonly pointId: PointId;
+  readonly radius: number;
+  readonly ids: CornerIds;
+}
 
 /**
  * One reversible edit to a glyph layer, previewed as it is made.
@@ -33,6 +41,7 @@ export class GlyphLayerEdit {
   readonly #smoothPoints = new Map<PointId, boolean>();
   readonly #positions = new Map<string, GlyphLayerPosition>();
   readonly #closedContours = new Set<ContourId>();
+  #cornerRadius: CornerRadiusRequest | null = null;
   #closed = false;
 
   constructor(glyphLayer: GlyphLayer, state: GlyphLayerState) {
@@ -77,6 +86,20 @@ export class GlyphLayerEdit {
 
   setPointSmooth(pointId: PointId, smooth: boolean): void {
     this.#step(() => this.#smoothPoints.set(pointId, smooth));
+  }
+
+  /**
+   * Requests that the corner at `pointId` have `radius`, in place of any earlier request:
+   * the gesture replays one request against its base each frame, and commits the last.
+   *
+   * @param pointId - The corner's point, or either end of its fillet.
+   * @param radius - The fillet radius in font units; zero restores the sharp corner.
+   * @param ids - The identities a sharp corner's new points take, minted once per gesture.
+   */
+  setCornerRadius(pointId: PointId, radius: number, ids: CornerIds): void {
+    this.#step(() => {
+      this.#cornerRadius = { pointId, radius, ids };
+    });
   }
 
   closeContour(contourId: ContourId): void {
@@ -155,6 +178,10 @@ export class GlyphLayerEdit {
     }
     for (const contourId of this.#closedContours) {
       this.#glyphLayer.closeContour(contourId);
+    }
+    if (this.#cornerRadius) {
+      const { pointId, radius, ids } = this.#cornerRadius;
+      this.#glyphLayer.setCornerRadius(pointId, radius, ids);
     }
   }
 

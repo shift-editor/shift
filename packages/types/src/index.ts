@@ -147,6 +147,8 @@ export type {
   SetContourClosed,
   SetContourStart,
   SetPointSmooth,
+  SetCornerRadius,
+  CornerIds,
   SetPositions,
   SetXAdvance,
   SetGlyphMetricsKey,

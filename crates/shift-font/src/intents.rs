@@ -165,6 +165,7 @@ font_intents! {
         ShiftSidebearing,
         SetLayerMetricsKey,
         ReplaceGlyphLayerContent,
+        SetCornerRadius,
     }
     font {
         CreateGlyph,
