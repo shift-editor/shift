@@ -599,11 +599,14 @@ authoredTest(
     await writeClipboardHtml(electronApp, "<b>copied from Figma</b>");
 
     await clickApplicationMenuItem(page, electronApp, "edit.paste");
+    await expect(message).toBeVisible();
     await expect(message).toHaveCount(1);
+    // The first toast is gone before the second paste, so the second one is its own.
     await expect(message).toBeHidden({ timeout: 10_000 });
 
     await editor.openGlyphByName("A");
     await clickApplicationMenuItem(page, electronApp, "edit.paste");
+    await expect(message).toBeVisible();
     await expect(message).toHaveCount(1);
   },
 );

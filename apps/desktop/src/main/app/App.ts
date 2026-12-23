@@ -57,7 +57,6 @@ import { AgentCommands } from "../agent/AgentCommands";
 import { publishE2EHooks } from "../agent/e2eHooks";
 import { AppConfig } from "../config/AppConfig";
 import { configDirectory } from "../config/configDirectory";
-import { isContentFormat } from "./clipboardFormats";
 import { NO_DEBUG_OVERLAYS, type DebugOverlayId, type DebugOverlays } from "../../shared/debug";
 import {
   CommandLineTool,
@@ -604,7 +603,7 @@ export class App {
     });
     ipc.handle(ipcMain, "clipboard.availableFormats", async () => {
       const items = await clipboard.read();
-      return items.flatMap((item) => item.types).filter(isContentFormat);
+      return items.flatMap((item) => item.types);
     });
     ipc.handle(ipcMain, "clipboard.writeText", (_event, text) => {
       clipboard.writeText(text);

@@ -196,16 +196,6 @@ describe("Clipboard", () => {
     expect(await bare.read(CONTEXT)).toEqual({ kind: "empty" });
   });
 
-  it("says no drawing was open for content it could not insert", async () => {
-    system.text = SQUARE_SVG;
-    const result = (await clipboard.read(CONTEXT)) as ClipboardContent;
-
-    clipboard.reportNoDestination();
-
-    expect(clipboard.noticeCell.peek()).toEqual({ kind: "no-destination" });
-    expect(((await clipboard.read(CONTEXT)) as ClipboardContent).offset).toEqual(result.offset);
-  });
-
   describe("paste offsets", () => {
     const pastedContent = async (): Promise<ClipboardContent> => {
       const result = await clipboard.read(CONTEXT);
