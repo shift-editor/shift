@@ -7,9 +7,10 @@
 //! artwork to a font's em: one uniform scale, y up, the artwork's left edge
 //! at x = 0 and its bottom edge at y = 0.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
-use kurbo::{Affine, BezPath, Rect, Shape};
+use kurbo::{Affine, BezPath, ParamCurve, PathEl, Rect, Shape};
 use roxmltree::{Document, Node, ParsingOptions};
 use svgtypes::{Length, LengthUnit, PointsParser, Transform};
 
@@ -33,13 +34,22 @@ const MAX_DEPTH: usize = 256;
 /// The most points a document may draw.
 const MAX_POINTS: usize = 500_000;
 
-/// The most closed contours one even-odd element may hold: orienting them
-/// compares each with the others.
+/// The most closed contours one even-odd element may hold.
 const MAX_EVEN_ODD_CONTOURS: usize = 1_000;
 
-/// The most flattened vertices one even-odd element may hold: orienting
-/// compares every vertex of a contour with every edge of the others.
-const MAX_EVEN_ODD_VERTICES: usize = 20_000;
+/// The most flattened vertices a document's even-odd elements may hold in
+/// all, counted as each curve is flattened.
+const MAX_EVEN_ODD_VERTICES: usize = 100_000;
+
+/// The most vertex-edge comparisons orienting a document's even-odd
+/// elements may make.
+const MAX_EVEN_ODD_WORK: usize = 50_000_000;
+
+/// How far a flattened outline may stray from its curves, in font units.
+const FLATTEN_TOLERANCE: f64 = 0.25;
+
+/// How near a point must be to an edge to lie on it, in font units.
+const ON_EDGE: f64 = 1e-6;
 
 /// The most text that entity references may expand to, in bytes.
 const MAX_ENTITY_EXPANSION: usize = 1024 * 1024;
@@ -79,6 +89,12 @@ pub enum SvgDocumentError {
     #[error("the SVG has more than {MAX_EVEN_ODD_CONTOURS} even-odd contours in one element")]
     TooManyContours,
 
+    #[error("the SVG's even-odd shapes are too complex to orient")]
+    TooComplex,
+
+    #[error("the SVG has coordinates that are not finite numbers")]
+    NotFinite,
+
     #[error("the SVG's {attribute} is not usable: {detail}")]
     Attribute {
         attribute: &'static str,
@@ -114,11 +130,18 @@ pub enum SvgDocumentError {
 /// height, whether that grows or shrinks it; y is flipped; the left edge
 /// lands at x = 0 and the bottom edge at y = 0.
 ///
-/// An element whose `fill-rule` is `evenodd`, as an attribute or in its
-/// `style`, inherited from its parents, has its closed contours oriented by
-/// how deeply they nest, so holes stay holes in a font's nonzero fill: even
-/// depths run counter-clockwise, odd depths clockwise. Contours of one
-/// element that cross each other are not resolved.
+/// `fill-rule` and `display` come from the element's `style`, then from
+/// local class rules in a `<style>` block (`.a`, `.a, .b`; later rules win),
+/// then from the attribute.
+///
+/// Outer contours all run counter-clockwise, so overlapping elements add in a
+/// font's nonzero fill whatever their rules or drawing directions. An element
+/// whose `fill-rule` is `evenodd`, inherited from its parents, has its closed
+/// contours oriented by how deeply they nest: even depths counter-clockwise,
+/// odd depths clockwise. A contour touching its container still nests in it,
+/// and contours that coincide cancel in pairs. A nonzero element keeps its own
+/// holes: it is turned as a whole. Contours of one element that cross each
+/// other are not resolved.
 ///
 /// Anything outside this is not drawn, and `skipped` says so for `use`,
 /// `text`, `image` and `foreignObject`.
@@ -128,7 +151,8 @@ pub enum SvgDocumentError {
 /// Returns an [`SvgDocumentError`] for text that is not well-formed XML or
 /// is over a size, depth or point limit, for an attribute or path data that
 /// cannot be read, for a document that draws nothing or only content that
-/// is skipped, and for artwork with no width and no height. Nothing is
+/// is skipped, for even-odd shapes too complex to orient, for coordinates that
+/// overflow, and for artwork with no width and no height. Nothing is
 /// fetched, so an external entity or a stylesheet link is never followed.
 pub fn contours_from_svg_document(
     text: &str,
@@ -161,7 +185,7 @@ pub fn contours_from_svg_document(
     let document = Document::parse_with_options(source, options)?;
 
     let mut drawing = Drawing::default();
-    drawing.draw(&document)?;
+    drawing.draw(&document, &StyleSheet::of(&document))?;
     drawing.fit(units_per_em)
 }
 
@@ -189,7 +213,7 @@ struct Inherited {
 }
 
 impl Drawing {
-    fn draw(&mut self, document: &Document) -> Result<(), SvgDocumentError> {
+    fn draw(&mut self, document: &Document, sheet: &StyleSheet) -> Result<(), SvgDocumentError> {
         let root = Inherited {
             transform: Affine::IDENTITY,
             even_odd: false,
@@ -201,16 +225,19 @@ impl Drawing {
             if inherited.depth > MAX_DEPTH {
                 return Err(SvgDocumentError::TooDeep);
             }
-            if !in_svg_namespace(node) || property(node, "display") == Some("none") {
+            if !in_svg_namespace(node) || property(node, "display", sheet) == Some("none") {
                 continue;
             }
 
-            let even_odd = match property(node, "fill-rule") {
+            let even_odd = match property(node, "fill-rule", sheet) {
                 Some("evenodd") => true,
                 Some("nonzero") => false,
                 _ => inherited.even_odd,
             };
             let transform = inherited.transform * transform_of(node)?;
+            if !transform.is_finite() {
+                return Err(SvgDocumentError::NotFinite);
+            }
             let name = node.tag_name().name();
 
             match name {
@@ -230,6 +257,7 @@ impl Drawing {
                     };
                     for contour in &mut contours {
                         place(contour, transform);
+                        ensure_finite(contour)?;
                     }
                     self.points += contours.iter().map(Contour::len).sum::<usize>();
                     if self.points > MAX_POINTS {
@@ -267,14 +295,21 @@ impl Drawing {
         }
 
         let mut contours = Vec::new();
+        let mut budget = Budget::default();
         for mut element in self.elements {
             for contour in &mut element.contours {
                 fit_point_positions(contour, bounds, scale);
+                ensure_finite(contour)?;
             }
             if element.even_odd {
-                orient_by_depth(&mut element.contours)?;
+                orient_by_depth(&mut element.contours, &mut budget)?;
+            } else {
+                face_outer_contours_alike(&mut element.contours);
             }
             contours.extend(element.contours);
+        }
+        if contours.is_empty() {
+            return Err(SvgDocumentError::NoShapes);
         }
         Ok(SvgImport {
             contours,
@@ -283,25 +318,117 @@ impl Drawing {
     }
 }
 
-/// An upper bound on what `text`'s entity references expand to: the longest
-/// entity declared times the references to entities, nested ones included
-/// by counting every `&` once per declaration it could be reached from.
+/// What `text`'s entity references expand to, in bytes: each reference in
+/// the document counts the full expansion of its entity, nested entities
+/// included. References inside entity declarations count only through the
+/// entities that hold them, so ordinary namespace entities and `&amp;` cost
+/// what they are.
 fn entity_expansion(text: &str) -> usize {
-    let declarations = text.matches("<!ENTITY").count();
-    if declarations == 0 {
+    let entities = EntityTable::declared(text);
+    if entities.values.is_empty() {
         return 0;
     }
 
-    let longest = text
-        .split("<!ENTITY")
-        .skip(1)
-        .map(|declaration| declaration.split('>').next().map_or(0, str::len))
-        .max()
-        .unwrap_or(0);
-    let references = text.matches('&').count();
-    longest
-        .saturating_mul(references)
-        .saturating_mul(declarations)
+    let mut total = 0usize;
+    let mut sizes = HashMap::new();
+    let mut rest = 0;
+    while let Some(offset) = text[rest..].find('&') {
+        let start = rest + offset;
+        rest = start + 1;
+        if entities.declaration_containing(start).is_some() {
+            continue;
+        }
+        let Some(name) = text[rest..].split(';').next() else {
+            continue;
+        };
+        if let Some(size) = entities.expansion(name, 0, &mut sizes) {
+            total = total.saturating_add(size);
+        }
+    }
+    total
+}
+
+/// The entities a document declares, with where each declaration sits.
+struct EntityTable<'a> {
+    values: Vec<(&'a str, &'a str)>,
+    spans: Vec<(usize, usize)>,
+}
+
+impl<'a> EntityTable<'a> {
+    fn declared(text: &'a str) -> Self {
+        let mut table = Self {
+            values: Vec::new(),
+            spans: Vec::new(),
+        };
+        let mut rest = 0;
+        while let Some(offset) = text[rest..].find("<!ENTITY") {
+            let start = rest + offset;
+            let after = start + "<!ENTITY".len();
+            let end = text[after..]
+                .find('>')
+                .map_or(text.len(), |at| after + at + 1);
+            rest = end;
+            table.spans.push((start, end));
+
+            let mut words = text[after..end].trim_start().splitn(2, char::is_whitespace);
+            let (Some(name), Some(value)) = (words.next(), words.next()) else {
+                continue;
+            };
+            let value = value.trim_start();
+            let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                continue;
+            };
+            let inner = &value[1..];
+            let Some(close) = inner.find(quote) else {
+                continue;
+            };
+            table.values.push((name, &inner[..close]));
+        }
+        table
+    }
+
+    fn declaration_containing(&self, position: usize) -> Option<usize> {
+        self.spans
+            .iter()
+            .position(|&(start, end)| (start..end).contains(&position))
+    }
+
+    /// The bytes `&name;` expands to; `None` when `name` is not declared
+    /// here. Nesting too deep counts as unbounded.
+    fn expansion(
+        &self,
+        name: &'a str,
+        depth: usize,
+        sizes: &mut HashMap<&'a str, usize>,
+    ) -> Option<usize> {
+        let (name, value) = self
+            .values
+            .iter()
+            .rev()
+            .find(|(declared, _)| *declared == name)?;
+        if let Some(&size) = sizes.get(name) {
+            return Some(size);
+        }
+        if depth > 16 {
+            return Some(usize::MAX);
+        }
+
+        let mut size = 0usize;
+        let mut rest = *value;
+        while let Some(at) = rest.find('&') {
+            size = size.saturating_add(at);
+            rest = &rest[at + 1..];
+            let Some(end) = rest.find(';') else {
+                break;
+            };
+            let inner = self.expansion(&rest[..end], depth + 1, sizes).unwrap_or(1);
+            size = size.saturating_add(inner);
+            rest = &rest[end + 1..];
+        }
+        let size = size.saturating_add(rest.len());
+        sizes.insert(name, size);
+        Some(size)
+    }
 }
 
 fn in_svg_namespace(node: Node) -> bool {
@@ -310,18 +437,125 @@ fn in_svg_namespace(node: Node) -> bool {
         .is_none_or(|namespace| namespace == SVG_NAMESPACE)
 }
 
-/// The value of a presentation property: its `style` declaration when there
-/// is one, otherwise its attribute.
-fn property<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
+/// The `fill-rule` and `display` declarations of a document's local class
+/// rules, in source order.
+///
+/// Only `.name` selectors, alone or in a comma list, are read, and only
+/// these two properties; anything else in a `<style>` block is left out.
+#[derive(Default)]
+struct StyleSheet {
+    rules: Vec<ClassRule>,
+}
+
+struct ClassRule {
+    class: String,
+    property: &'static str,
+    value: String,
+}
+
+impl StyleSheet {
+    fn of(document: &Document) -> Self {
+        let mut sheet = Self::default();
+        let styles = document.descendants().filter(|node| {
+            node.is_element()
+                && node.tag_name().name() == "style"
+                && in_svg_namespace(*node)
+                && node
+                    .attribute("type")
+                    .is_none_or(|kind| kind.trim() == "text/css")
+        });
+        for style in styles {
+            let text: String = style.children().filter_map(|child| child.text()).collect();
+            sheet.read(&text);
+        }
+        sheet
+    }
+
+    fn read(&mut self, css: &str) {
+        let mut plain = String::with_capacity(css.len());
+        let mut rest = css;
+        while let Some(start) = rest.find("/*") {
+            plain.push_str(&rest[..start]);
+            rest = rest[start + 2..]
+                .find("*/")
+                .map_or("", |end| &rest[start + 4 + end..]);
+        }
+        plain.push_str(rest);
+
+        for block in plain.split('}') {
+            let Some((selectors, declarations)) = block.split_once('{') else {
+                continue;
+            };
+            let classes: Vec<&str> = selectors
+                .split(',')
+                .filter_map(|selector| selector.trim().strip_prefix('.'))
+                .filter(|name| {
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                })
+                .collect();
+            for declaration in declarations.split(';') {
+                let Some((name, value)) = declaration.split_once(':') else {
+                    continue;
+                };
+                let Some(property) = styled_property(name.trim()) else {
+                    continue;
+                };
+                for class in &classes {
+                    self.rules.push(ClassRule {
+                        class: (*class).to_owned(),
+                        property,
+                        value: strip_important(value).to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// The value the class rules give `name` on `node`; the last matching
+    /// declaration wins.
+    fn value(&self, node: Node, name: &str) -> Option<&str> {
+        let classes = node.attribute("class")?;
+        self.rules
+            .iter()
+            .rev()
+            .find(|rule| {
+                rule.property == name && classes.split_whitespace().any(|c| c == rule.class)
+            })
+            .map(|rule| rule.value.as_str())
+    }
+}
+
+fn styled_property(name: &str) -> Option<&'static str> {
+    ["fill-rule", "display"]
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(name))
+}
+
+fn strip_important(value: &str) -> &str {
+    let value = value.trim();
+    value
+        .strip_suffix("important")
+        .and_then(|rest| rest.trim_end().strip_suffix('!'))
+        .map_or(value, str::trim)
+}
+
+/// The value of a presentation property: the element's `style` declaration
+/// when there is one, then the document's class rules, then its attribute.
+fn property<'a>(node: Node<'a, '_>, name: &str, sheet: &'a StyleSheet) -> Option<&'a str> {
     let declared = node.attribute("style").and_then(|style| {
         style
             .split(';')
             .filter_map(|declaration| declaration.split_once(':'))
             .filter(|(declared, _)| declared.trim().eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.trim())
+            .map(|(_, value)| strip_important(value))
             .next_back()
     });
-    declared.or_else(|| node.attribute(name).map(str::trim))
+    declared
+        .or_else(|| sheet.value(node, name))
+        .or_else(|| node.attribute(name).map(str::trim))
 }
 
 fn transform_of(node: Node) -> Result<Affine, SvgDocumentError> {
@@ -549,28 +783,215 @@ fn fit_point_positions(contour: &mut Contour, bounds: Rect, scale: f64) {
     }
 }
 
+fn ensure_finite(contour: &Contour) -> Result<(), SvgDocumentError> {
+    let finite = contour
+        .points()
+        .iter()
+        .all(|point| point.x().is_finite() && point.y().is_finite());
+    if finite {
+        Ok(())
+    } else {
+        Err(SvgDocumentError::NotFinite)
+    }
+}
+
+/// What orienting even-odd elements may still spend, across the document.
+struct Budget {
+    vertices: usize,
+    work: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            vertices: MAX_EVEN_ODD_VERTICES,
+            work: MAX_EVEN_ODD_WORK,
+        }
+    }
+}
+
+impl Budget {
+    fn spend_work(&mut self, amount: usize) -> Result<(), SvgDocumentError> {
+        self.work = self
+            .work
+            .checked_sub(amount)
+            .ok_or(SvgDocumentError::TooComplex)?;
+        Ok(())
+    }
+
+    fn spend_vertices(&mut self, amount: usize) -> Result<(), SvgDocumentError> {
+        self.vertices = self
+            .vertices
+            .checked_sub(amount)
+            .ok_or(SvgDocumentError::TooComplex)?;
+        Ok(())
+    }
+
+    /// `contour` flattened, refusing at the first segment that takes the
+    /// vertices past what is left. Fitted artwork lies within the em, so one
+    /// segment flattens to a bounded few hundred vertices.
+    fn flatten(&mut self, contour: &Contour) -> Result<Polygon, SvgDocumentError> {
+        let path = BezPath::from(contour);
+        let mut vertices = Vec::new();
+        for segment in path.segments() {
+            let start = segment.start();
+            if vertices.is_empty() {
+                vertices.push(start);
+            }
+            let piece = BezPath::from_vec(vec![PathEl::MoveTo(start), segment.as_path_el()]);
+            let before = vertices.len();
+            kurbo::flatten(piece, FLATTEN_TOLERANCE, |element| {
+                if let PathEl::LineTo(point) = element {
+                    vertices.push(point);
+                }
+            });
+            self.spend_vertices(vertices.len() - before)?;
+        }
+        self.spend_vertices(1)?;
+        Ok(vertices.into_iter().collect())
+    }
+}
+
+/// Where a point lies against an outline.
+enum Side {
+    Inside,
+    On,
+    Outside,
+}
+
+fn side_of(
+    point: kurbo::Point,
+    outline: &Polygon,
+    budget: &mut Budget,
+) -> Result<Side, SvgDocumentError> {
+    budget.spend_work(2 * outline.len())?;
+    let on_edge = outline.edges().any(|edge| {
+        let along = edge.p1 - edge.p0;
+        let length = along.hypot2();
+        let t = if length == 0.0 {
+            0.0
+        } else {
+            ((point - edge.p0).dot(along) / length).clamp(0.0, 1.0)
+        };
+        (edge.p0 + along * t).distance(point) < ON_EDGE
+    });
+    if on_edge {
+        return Ok(Side::On);
+    }
+    Ok(if outline.contains(point) {
+        Side::Inside
+    } else {
+        Side::Outside
+    })
+}
+
+/// Whether `inner` lies within `outer`, touching its edges allowed. Contours
+/// that cross are not told apart from ones that do not nest.
+fn nests_in(
+    inner: &Polygon,
+    outer: &Polygon,
+    budget: &mut Budget,
+) -> Result<bool, SvgDocumentError> {
+    let midpoints: Vec<kurbo::Point> = inner
+        .edges()
+        .map(|edge| edge.p0.midpoint(edge.p1))
+        .collect();
+    let vertices: Vec<kurbo::Point> = inner.edges().map(|edge| edge.p0).collect();
+    for samples in [vertices, midpoints] {
+        let mut strictly_inside = false;
+        for point in samples {
+            match side_of(point, outer, budget)? {
+                Side::Outside => return Ok(false),
+                Side::Inside => strictly_inside = true,
+                Side::On => {}
+            }
+        }
+        if strictly_inside {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A key shared by contours that draw the same outline, wherever they start
+/// and whichever way they run.
+fn outline_key(contour: &Contour) -> Vec<(i64, i64, bool)> {
+    // Fitted coordinates lie within a few em, so ten-thousandths fit an i64.
+    #[allow(clippy::cast_possible_truncation)]
+    let quantised = |value: f64| (value * 1e4).round() as i64;
+    let points: Vec<(i64, i64, bool)> = contour
+        .points()
+        .iter()
+        .map(|point| {
+            (
+                quantised(point.x()),
+                quantised(point.y()),
+                point.is_on_curve(),
+            )
+        })
+        .collect();
+    let from_lowest = |points: &[(i64, i64, bool)]| {
+        let start = points
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, point)| **point)
+            .map_or(0, |(index, _)| index);
+        let mut turned = points[start..].to_vec();
+        turned.extend_from_slice(&points[..start]);
+        turned
+    };
+    let forward = from_lowest(&points);
+    let mut backward = points;
+    backward.reverse();
+    forward.min(from_lowest(&backward))
+}
+
+/// Drops closed contours that cancel by even-odd parity: of contours drawing
+/// the same outline, none survive when their count is even and one when it
+/// is odd.
+fn cancel_coincident(contours: &mut Vec<Contour>) {
+    let mut seen: HashMap<Vec<(i64, i64, bool)>, usize> = HashMap::new();
+    for contour in contours.iter().filter(|contour| contour.is_closed()) {
+        *seen.entry(outline_key(contour)).or_default() += 1;
+    }
+    let mut kept_once: HashSet<Vec<(i64, i64, bool)>> = HashSet::new();
+    contours.retain(|contour| {
+        if !contour.is_closed() {
+            return true;
+        }
+        let key = outline_key(contour);
+        let count = seen.get(&key).copied().unwrap_or(1);
+        count % 2 == 1 && kept_once.insert(key)
+    });
+}
+
 /// Orients closed contours so a nonzero fill draws what even-odd drew:
 /// contours nested an even number of contours deep run counter-clockwise,
-/// odd ones clockwise. Open contours stay as they are.
-fn orient_by_depth(contours: &mut [Contour]) -> Result<(), SvgDocumentError> {
+/// odd ones clockwise. Contours that coincide cancel in pairs, and ones that
+/// touch an outline still nest in it. Open contours stay as they are.
+fn orient_by_depth(
+    contours: &mut Vec<Contour>,
+    budget: &mut Budget,
+) -> Result<(), SvgDocumentError> {
+    let closed_count = contours
+        .iter()
+        .filter(|contour| contour.is_closed())
+        .count();
+    if closed_count > MAX_EVEN_ODD_CONTOURS {
+        return Err(SvgDocumentError::TooManyContours);
+    }
+    cancel_coincident(contours);
+
     let closed: Vec<usize> = contours
         .iter()
         .enumerate()
         .filter(|(_, contour)| contour.is_closed())
         .map(|(index, _)| index)
         .collect();
-    if closed.len() > MAX_EVEN_ODD_CONTOURS {
-        return Err(SvgDocumentError::TooManyContours);
-    }
-
-    let outlines: Vec<Polygon> = closed
+    let outlines = closed
         .iter()
-        .map(|&index| Polygon::flatten(&BezPath::from(&contours[index]), 0.25))
-        .collect();
-    let vertices: usize = outlines.iter().map(Polygon::len).sum();
-    if vertices > MAX_EVEN_ODD_VERTICES {
-        return Err(SvgDocumentError::TooManyContours);
-    }
+        .map(|&index| budget.flatten(&contours[index]))
+        .collect::<Result<Vec<Polygon>, _>>()?;
     let boxes: Vec<Rect> = closed
         .iter()
         .map(|&index| BezPath::from(&contours[index]).bounding_box())
@@ -582,17 +1003,49 @@ fn orient_by_depth(contours: &mut [Contour]) -> Result<(), SvgDocumentError> {
             continue;
         }
 
-        let depth = (0..closed.len())
-            .filter(|&other| other != position && outlines[other].len() >= 3)
-            .filter(|&other| boxes[other].contains_rect(boxes[position]))
-            .filter(|&other| outlines[position].is_inside(&outlines[other]))
-            .count();
+        let mut depth = 0;
+        for other in (0..closed.len()).filter(|&other| other != position) {
+            let candidate =
+                outlines[other].len() >= 3 && boxes[other].contains_rect(boxes[position]);
+            if candidate && nests_in(&outlines[position], &outlines[other], budget)? {
+                depth += 1;
+            }
+        }
         let counter_clockwise = depth % 2 == 0;
         if (area > 0.0) != counter_clockwise {
             contours[index].reverse();
         }
     }
     Ok(())
+}
+
+/// Turns a nonzero element so its largest closed contour runs
+/// counter-clockwise, reversing every closed contour together so the
+/// element's own holes keep running against their containers. Separate
+/// elements then never cancel where they overlap.
+fn face_outer_contours_alike(contours: &mut [Contour]) {
+    let outer_area = contours
+        .iter()
+        .filter(|contour| contour.is_closed())
+        .map(control_polygon_area)
+        .max_by(|left, right| left.abs().total_cmp(&right.abs()));
+    if outer_area.is_some_and(|area| area < 0.0) {
+        for contour in contours.iter_mut().filter(|contour| contour.is_closed()) {
+            contour.reverse();
+        }
+    }
+}
+
+/// The signed area of a contour's points taken as a polygon: positive when
+/// they run counter-clockwise.
+fn control_polygon_area(contour: &Contour) -> f64 {
+    let points = contour.points();
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a.x() * b.y() - b.x() * a.y())
+        .sum::<f64>()
+        / 2.0
 }
 
 #[cfg(test)]
@@ -726,7 +1179,7 @@ mod tests {
             .map(|point| (point.x(), point.y()))
             .collect();
 
-        assert_eq!(points, [(500.0, 1000.0), (1000.0, 0.0), (0.0, 0.0)]);
+        assert_eq!(points, [(0.0, 0.0), (1000.0, 0.0), (500.0, 1000.0)]);
     }
 
     #[test]
@@ -843,6 +1296,30 @@ mod tests {
     }
 
     #[test]
+    fn illustrators_namespace_entities_do_not_count_against_ordinary_text() {
+        let entities: String = (0..10)
+            .map(|i| format!(r#"<!ENTITY ns_{i} "http://ns.adobe.com/Extensibility/{i}.0/">"#))
+            .collect();
+        let text = "Tom &amp; Jerry ".repeat(5_000);
+        let svg = format!(
+            r#"<?xml version="1.0"?><!DOCTYPE svg [ {entities} ]><svg xmlns:x="&ns_0;"><desc>{text}</desc><rect width="1" height="1"/></svg>"#
+        );
+
+        assert_eq!(on_curve_count(&import(&svg).contours), [4]);
+    }
+
+    #[test]
+    fn nested_entities_count_their_full_expansion() {
+        let big = "a".repeat(10_000);
+        let svg = format!(
+            r#"<?xml version="1.0"?><!DOCTYPE svg [ <!ENTITY a "{big}"> <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"> ]><svg><desc>{}</desc><rect width="1" height="1"/></svg>"#,
+            "&b;".repeat(20),
+        );
+
+        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
+    }
+
+    #[test]
     fn an_entity_that_expands_without_end_is_an_error_not_a_hang() {
         let laughs = r#"<?xml version="1.0"?>
             <!DOCTYPE svg [
@@ -860,7 +1337,10 @@ mod tests {
             ]>
             <svg><desc>&k;</desc><rect width="1" height="1"/></svg>"#;
 
-        assert!(matches!(fail(laughs), SvgDocumentError::Xml(_)));
+        assert!(matches!(
+            fail(laughs),
+            SvgDocumentError::TooLarge | SvgDocumentError::Xml(_)
+        ));
     }
 
     #[test]
@@ -874,19 +1354,63 @@ mod tests {
         assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
     }
 
+    /// A closed square outline of `count` vertices, `radius` from its centre,
+    /// as path data.
+    fn ring(count: usize, radius: f64) -> String {
+        let side = count / 4;
+        let step = 2.0 * radius / side as f64;
+        let along = |i: usize| -radius + step * i as f64;
+        let mut vertices = Vec::with_capacity(side * 4);
+        vertices.extend((0..side).map(|i| format!("{:.3},{:.3}", along(i), -radius)));
+        vertices.extend((0..side).map(|i| format!("{:.3},{:.3}", radius, along(i))));
+        vertices.extend((0..side).map(|i| format!("{:.3},{:.3}", -along(i), radius)));
+        vertices.extend((0..side).map(|i| format!("{:.3},{:.3}", -radius, -along(i))));
+        format!("M{} L{} Z", vertices[0], vertices[1..].join(" L"))
+    }
+
     #[test]
     fn an_even_odd_element_with_too_many_vertices_is_refused() {
-        let ring = |i: usize| format!("M{i},0 h0.5 v0.5 h-0.5 Z");
-        let path: String = (0..900).map(ring).collect::<Vec<_>>().join(" ");
-        let circles: String = (0..60)
-            .map(|i| format!("M{i},0 a5,5 0 1 0 0.1,0 Z"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let svg = format!(r#"<svg><path fill-rule="evenodd" d="{path} {circles}"/></svg>"#);
+        let svg = format!(
+            r#"<svg><path fill-rule="evenodd" d="{} {}"/></svg>"#,
+            ring(60_000, 1000.0),
+            ring(60_000, 500.0),
+        );
 
-        // Flattened, the rings and circles exceed the vertex budget or fit it;
-        // either way the answer is a result, never a hang.
-        let _ = contours_from_svg_document(&svg, EM);
+        assert!(matches!(fail(&svg), SvgDocumentError::TooComplex));
+    }
+
+    #[test]
+    fn nested_even_odd_contours_past_the_comparison_budget_are_refused() {
+        let svg = format!(
+            r#"<svg><path fill-rule="evenodd" d="{} {}"/></svg>"#,
+            ring(45_000, 1000.0),
+            ring(45_000, 500.0),
+        );
+
+        assert!(matches!(fail(&svg), SvgDocumentError::TooComplex));
+    }
+
+    #[test]
+    fn a_large_realistic_even_odd_shape_still_imports() {
+        // 400 rings, each a circle with a hole, laid out on a grid.
+        let rings: String = (0..400)
+            .map(|i| {
+                let (x, y) = ((i % 20) * 30, (i / 20) * 30);
+                format!(
+                    "M{x},{y} m-10,0 a10,10 0 1 0 20,0 a10,10 0 1 0 -20,0 Z \
+                     M{x},{y} m-5,0 a5,5 0 1 0 10,0 a5,5 0 1 0 -10,0 Z "
+                )
+            })
+            .collect();
+        let svg = format!(r#"<svg><path fill-rule="evenodd" d="{rings}"/></svg>"#);
+
+        let imported = import(&svg);
+
+        assert_eq!(imported.contours.len(), 800);
+        assert_eq!(
+            imported.contours.iter().filter(|c| area(c) > 0.0).count(),
+            400
+        );
     }
 
     #[test]
@@ -966,15 +1490,15 @@ mod tests {
     }
 
     #[test]
-    fn nonzero_contours_keep_the_direction_they_were_drawn_in() {
+    fn nonzero_elements_keep_their_holes_but_face_outer_contours_one_way() {
         // Drawn clockwise on screen, which is counter-clockwise once y flips,
         // with the hole drawn the other way round.
         let imported = import(r#"<svg><path d="M0,0 H100 V100 H0 Z M25,25 V75 H75 V25 Z"/></svg>"#);
         let signs: Vec<bool> = imported.contours.iter().map(|c| area(c) > 0.0).collect();
 
-        // The y flip does not reverse points, so the drawn order shows up
-        // mirrored in sign; the hole stays opposite its container.
-        assert_eq!(signs, [false, true]);
+        // Outer contours run one way whatever way they were drawn; the hole
+        // stays opposite its container.
+        assert_eq!(signs, [true, false]);
     }
 
     #[test]
@@ -1172,5 +1696,116 @@ mod tests {
         );
 
         assert_eq!(on_curve_count(&imported.contours), [4]);
+    }
+
+    fn signs(imported: &SvgImport) -> Vec<bool> {
+        imported.contours.iter().map(|c| area(c) > 0.0).collect()
+    }
+
+    #[test]
+    fn an_even_odd_cutout_touching_the_outline_stays_a_cutout() {
+        let imported = import(
+            r#"<svg><path fill-rule="evenodd" d="M0 0H100V100H0Z M25 25H100V75H25Z"/></svg>"#,
+        );
+
+        assert_eq!(signs(&imported), [true, false]);
+    }
+
+    #[test]
+    fn an_even_odd_contour_drawn_twice_cancels() {
+        let twice = import(
+            r#"<svg><path fill-rule="evenodd" d="M0 0H100V100H0Z M0 0H100V100H0Z"/><rect x="200" width="10" height="10"/></svg>"#,
+        );
+        let thrice = import(
+            r#"<svg><path fill-rule="evenodd" d="M0 0H100V100H0Z M100 0V100H0V0Z M0 0H100V100H0Z"/></svg>"#,
+        );
+
+        assert_eq!(on_curve_count(&twice.contours), [4]);
+        assert_eq!(on_curve_count(&thrice.contours), [4]);
+        assert_eq!(signs(&thrice), [true]);
+    }
+
+    #[test]
+    fn overlapping_elements_never_cancel_whatever_their_rules_or_directions() {
+        let mixed = import(
+            r#"<svg><rect width="100" height="100"/><path fill-rule="evenodd" d="M0 0H100V100H0Z"/></svg>"#,
+        );
+        let opposite =
+            import(r#"<svg><path d="M0 0H100V100H0Z"/><path d="M0 0V100H100V0Z"/></svg>"#);
+
+        assert_eq!(signs(&mixed), [true, true]);
+        assert_eq!(signs(&opposite), [true, true]);
+    }
+
+    #[test]
+    fn a_nonzero_element_keeps_its_own_holes_when_normalised() {
+        let clockwise_outer =
+            import(r#"<svg><path d="M0,0 V100 H100 V0 Z M25,25 H75 V75 H25 Z"/></svg>"#);
+        let counter_clockwise_outer =
+            import(r#"<svg><path d="M0,0 H100 V100 H0 Z M25,25 V75 H75 V25 Z"/></svg>"#);
+
+        assert_eq!(signs(&clockwise_outer), [true, false]);
+        assert_eq!(signs(&counter_clockwise_outer), [true, false]);
+    }
+
+    #[test]
+    fn coordinates_that_overflow_after_a_transform_are_a_typed_error() {
+        let svg = r#"<svg><path transform="scale(1e308) scale(1e308)" d="M0 0L10 0L0 10Z"/><rect width="10" height="10"/></svg>"#;
+
+        assert!(matches!(fail(svg), SvgDocumentError::NotFinite));
+    }
+
+    #[test]
+    fn class_rules_resolve_fill_rule_and_display() {
+        let imported = import(
+            r#"<svg><style>/* c */ .st0 { fill-rule: evenodd; } .hide, .other { display:none }</style>
+              <path class="st0" d="M0,0 H100 V100 H0 Z M25,25 H75 V75 H25 Z"/>
+              <rect class="x hide" x="5000" width="10" height="10"/>
+              <rect class="other" x="9000" width="10" height="10"/></svg>"#,
+        );
+
+        assert_eq!(signs(&imported), [true, false]);
+        assert_bounds(&imported.contours, [0.0, 0.0, 1000.0, 1000.0]);
+    }
+
+    #[test]
+    fn style_blocks_in_cdata_and_with_several_classes_apply() {
+        let imported = import(
+            r#"<svg><style type="text/css"><![CDATA[ .a{fill:red} .b{fill-rule:evenodd} ]]></style>
+              <path class="a b" d="M0,0 H100 V100 H0 Z M25,25 H75 V75 H25 Z"/></svg>"#,
+        );
+
+        assert_eq!(signs(&imported), [true, false]);
+    }
+
+    #[test]
+    fn inline_style_beats_class_rules_which_beat_the_attribute() {
+        let svg = |attributes: &str| {
+            format!(
+                r#"<svg><style>.a{{fill-rule:nonzero}} .b{{fill-rule:evenodd}}</style>
+                <path {attributes} d="M0,0 H100 V100 H0 Z M25,25 H75 V75 H25 Z"/></svg>"#
+            )
+        };
+        let hole = |imported: SvgImport| signs(&imported) == [true, false];
+
+        assert!(!hole(import(&svg(r#"class="a" fill-rule="evenodd""#))));
+        assert!(hole(import(&svg(r#"class="b" fill-rule="nonzero""#))));
+        assert!(hole(import(&svg(r#"class="a b""#))));
+        // The later rule wins whatever order the classes are listed in.
+        assert!(hole(import(&svg(r#"class="b a""#))));
+        assert!(!hole(import(&svg(
+            r#"class="b" style="fill-rule:nonzero""#
+        ))));
+    }
+
+    #[test]
+    fn display_and_fill_rule_from_classes_keep_their_inheritance() {
+        let imported = import(
+            r#"<svg><style>.g{fill-rule:evenodd} .gone{display:none}</style>
+              <g class="g"><path d="M0,0 H100 V100 H0 Z M25,25 H75 V75 H25 Z"/></g>
+              <g class="gone"><rect x="9000" width="10" height="10"/></g></svg>"#,
+        );
+
+        assert_eq!(signs(&imported), [true, false]);
     }
 }
