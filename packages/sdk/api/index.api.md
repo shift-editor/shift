@@ -354,7 +354,7 @@ export class Editor {
     // (undocumented)
     get pan(): Point2D;
     get panCell(): Signal<Point2D>;
-    paste(): Promise<boolean>;
+    paste(drawingShown?: () => boolean): Promise<boolean>;
     get pasteNoticeCell(): Signal<PasteNotice | null>;
     // (undocumented)
     get pointerCoords(): Signal<Coordinates | null>;

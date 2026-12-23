@@ -169,6 +169,7 @@ impl Nesting {
         for (position, ring) in rings.iter().enumerate() {
             let mut depth = 0;
             let mut largest = position;
+            let mut largest_area = 0.0_f64;
             if ring.has_area() {
                 for (other, outer) in rings.iter().enumerate() {
                     let candidate = other != position
@@ -178,8 +179,9 @@ impl Nesting {
                         continue;
                     }
                     depth += 1;
-                    if largest == position || outer.area.abs() > rings[largest].area.abs() {
+                    if largest == position || outer.area.abs() > largest_area {
                         largest = other;
+                        largest_area = outer.area.abs();
                     }
                 }
             }
@@ -279,7 +281,7 @@ pub(super) fn orient_nonzero(
     let reversals = nesting
         .outermost
         .iter()
-        .map(|outer| rings[*outer].area < 0.0);
+        .map(|outer| rings.get(*outer).is_some_and(|ring| ring.area < 0.0));
     reverse_closed(contours, reversals);
     Ok(())
 }

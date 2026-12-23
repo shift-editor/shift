@@ -125,28 +125,33 @@ impl ContourExt for Contour {
 /// edge, so one edge split in two draws what it did whole.
 fn without_collinear_vertices(outline: &[OutlinePoint]) -> Vec<OutlinePoint> {
     let count = outline.len();
-    let straight = |index: usize| {
-        let (x, y, on_curve) = outline[index];
-        let (before_x, before_y, before_on) = outline[(index + count - 1) % count];
-        let (after_x, after_y, after_on) = outline[(index + 1) % count];
-        if !(on_curve && before_on && after_on) {
-            return false;
-        }
-
-        let (in_x, in_y) = (i128::from(x - before_x), i128::from(y - before_y));
-        let (out_x, out_y) = (i128::from(after_x - x), i128::from(after_y - y));
-        let on_one_line = in_x * out_y == in_y * out_x;
-        let keeps_going = in_x * out_x + in_y * out_y > 0;
-        on_one_line && keeps_going
-    };
-
     if count < 4 {
         return outline.to_vec();
     }
-    outline
+
+    let before = outline.iter().cycle().skip(count.saturating_sub(1));
+    let after = outline.iter().cycle().skip(1);
+    let neighbours = before.zip(after);
+    let kept = outline
         .iter()
-        .enumerate()
-        .filter(|(index, _)| !straight(*index))
-        .map(|(_, point)| *point)
-        .collect()
+        .zip(neighbours)
+        .filter(|(point, (before, after))| !continues_straight(before, point, after));
+    kept.map(|(point, _)| *point).collect()
+}
+
+/// Whether `point` sits on the straight edge from `before` to `after`, all
+/// three on the curve, without turning back.
+fn continues_straight(before: &OutlinePoint, point: &OutlinePoint, after: &OutlinePoint) -> bool {
+    let (x, y, on_curve) = *point;
+    let (before_x, before_y, before_on) = *before;
+    let (after_x, after_y, after_on) = *after;
+    if !(on_curve && before_on && after_on) {
+        return false;
+    }
+
+    let (in_x, in_y) = (i128::from(x - before_x), i128::from(y - before_y));
+    let (out_x, out_y) = (i128::from(after_x - x), i128::from(after_y - y));
+    let on_one_line = in_x * out_y == in_y * out_x;
+    let keeps_going = in_x * out_x + in_y * out_y > 0;
+    on_one_line && keeps_going
 }
