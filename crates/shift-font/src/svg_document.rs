@@ -9,7 +9,6 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 
 use kurbo::{Affine, BezPath, ParamCurve, PathEl, Rect, Shape};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -266,8 +265,8 @@ impl Drawing {
                         continue;
                     };
                     for contour in &mut contours {
-                        place(contour, transform);
-                        ensure_finite(contour)?;
+                        contour.place(transform);
+                        contour.ensure_finite()?;
                     }
                     self.points += contours.iter().map(Contour::len).sum::<usize>();
                     if self.points > MAX_POINTS {
@@ -308,8 +307,8 @@ impl Drawing {
         let mut budget = Budget::default();
         for mut element in self.elements {
             for contour in &mut element.contours {
-                fit_point_positions(contour, bounds, scale);
-                ensure_finite(contour)?;
+                contour.fit_point_positions(bounds, scale);
+                contour.ensure_finite()?;
             }
             if element.even_odd {
                 orient_by_depth(&mut element.contours, &mut budget)?;
@@ -343,31 +342,28 @@ type Entities<'a> = HashMap<&'a str, &'a str>;
 /// Entities that nest, that are external or that are parameters are not
 /// substituted, so a reference to one is an error.
 fn resolve_entities(text: &str) -> Result<Cow<'_, str>, SvgDocumentError> {
-    let Some(start) = find_doctype(text) else {
+    let Some(doctype) = find_doctype(text) else {
         return Ok(Cow::Borrowed(text));
     };
-    let (entities, end) = read_doctype(text, start)?;
+    let Doctype {
+        before,
+        entities,
+        after,
+    } = doctype.read()?;
 
     let mut resolved = String::with_capacity(text.len());
-    resolved.push_str(&text[..start]);
+    resolved.push_str(before);
     let mut expanded = 0usize;
-    let mut rest = &text[end..];
-    while let Some(at) = rest.find('&') {
-        resolved.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
+    let mut rest = after;
+    while let Some((plain, reference)) = rest.split_once('&') {
+        resolved.push_str(plain);
 
-        // A reference's name is short, so the `;` is looked for only that far.
-        let window = &after.as_bytes()[..after.len().min(MAX_ENTITY_NAME + 1)];
-        let name = window
-            .iter()
-            .position(|&byte| byte == b';')
-            .and_then(|end| after.get(..end));
-        let value = name
+        let value = entity_name(reference)
             .filter(|name| !is_predefined_reference(name))
-            .and_then(|name| entities.get(name));
-        let (Some(name), Some(value)) = (name, value) else {
+            .and_then(|name| Some((name, entities.get(name)?)));
+        let Some((name, value)) = value else {
             resolved.push('&');
-            rest = after;
+            rest = reference;
             continue;
         };
 
@@ -376,10 +372,23 @@ fn resolve_entities(text: &str) -> Result<Cow<'_, str>, SvgDocumentError> {
             return Err(SvgDocumentError::TooLarge);
         }
         resolved.push_str(value);
-        rest = &after[name.len() + 1..];
+        rest = reference
+            .strip_prefix(name)
+            .and_then(|tail| tail.strip_prefix(';'))
+            .unwrap_or_default();
     }
     resolved.push_str(rest);
     Ok(Cow::Owned(resolved))
+}
+
+/// The name a reference starting at `text` (just past its `&`) spells, when a
+/// `;` ends it within the longest name read.
+fn entity_name(text: &str) -> Option<&str> {
+    let end = text
+        .bytes()
+        .take(MAX_ENTITY_NAME + 1)
+        .position(|byte| byte == b';')?;
+    text.get(..end)
 }
 
 /// Whether `name` is a character reference or one of XML's five entities,
@@ -392,93 +401,134 @@ fn is_xml_space(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\r' | '\n')
 }
 
-/// Where the DOCTYPE starts: the first thing in the prolog after any
-/// comments and processing instructions. `None` when there is none.
-fn find_doctype(text: &str) -> Option<usize> {
-    let mut at = 0;
+/// A document split where its DOCTYPE starts: the text before, and the text
+/// from just past `<!DOCTYPE`.
+struct Split<'a> {
+    before: &'a str,
+    doctype: &'a str,
+}
+
+/// Splits `text` at its DOCTYPE, which is the first thing in the prolog after
+/// any comments and processing instructions. `None` when there is none.
+fn find_doctype(text: &str) -> Option<Split<'_>> {
+    let mut rest = text;
     loop {
-        let rest = text[at..].trim_start_matches(|c| c == '\u{feff}' || is_xml_space(c));
-        at = text.len() - rest.len();
-        if rest.starts_with("<!--") {
-            at += rest.find("-->")? + 3;
-        } else if rest.starts_with("<?") {
-            at += rest.find("?>")? + 2;
+        rest = rest.trim_start_matches(|c| c == '\u{feff}' || is_xml_space(c));
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.split_once("-->")?.1;
+        } else if let Some(instruction) = rest.strip_prefix("<?") {
+            rest = instruction.split_once("?>")?.1;
         } else {
-            return rest.starts_with("<!DOCTYPE").then_some(at);
+            break;
         }
+    }
+    let doctype = rest.strip_prefix("<!DOCTYPE")?;
+    Some(Split {
+        before: text.get(..text.len() - rest.len())?,
+        doctype,
+    })
+}
+
+/// A DOCTYPE read: what came before it, the entities it declared, and what
+/// follows it.
+struct Doctype<'a> {
+    before: &'a str,
+    entities: Entities<'a>,
+    after: &'a str,
+}
+
+impl<'a> Split<'a> {
+    /// Reads the DOCTYPE this found. The first declaration of a name is the one
+    /// that counts, as in XML.
+    fn read(&self) -> Result<Doctype<'a>, SvgDocumentError> {
+        let split = self;
+        let unreadable = || SvgDocumentError::Doctype;
+        let mut entities = Entities::new();
+        let mut in_subset = false;
+        let mut rest = split.doctype;
+
+        while let Some(character) = rest.chars().next() {
+            let tail = rest.get(character.len_utf8()..).ok_or_else(unreadable)?;
+            rest = match character {
+                '"' | '\'' => tail.split_once(character).ok_or_else(unreadable)?.1,
+                '[' if !in_subset => {
+                    in_subset = true;
+                    tail
+                }
+                ']' if in_subset => {
+                    in_subset = false;
+                    tail
+                }
+                '>' if !in_subset => {
+                    return Ok(Doctype {
+                        before: split.before,
+                        entities,
+                        after: tail,
+                    });
+                }
+                '<' if in_subset => {
+                    if let Some(comment) = rest.strip_prefix("<!--") {
+                        comment.split_once("-->").ok_or_else(unreadable)?.1
+                    } else if let Some(instruction) = rest.strip_prefix("<?") {
+                        instruction.split_once("?>").ok_or_else(unreadable)?.1
+                    } else if rest.starts_with("<!ENTITY") {
+                        let declaration = entity_declaration(rest).ok_or_else(unreadable)?;
+                        if let Some((name, value)) = declaration.entity {
+                            entities.entry(name).or_insert(value);
+                        }
+                        declaration.after
+                    } else {
+                        tail
+                    }
+                }
+                _ => tail,
+            };
+        }
+        Err(unreadable())
     }
 }
 
-/// The entities declared by the DOCTYPE at `start`, and where it ends. The
-/// first declaration of a name is the one that counts, as in XML.
-fn read_doctype(text: &str, start: usize) -> Result<(Entities<'_>, usize), SvgDocumentError> {
-    let unreadable = || SvgDocumentError::Doctype;
-    let mut entities = Entities::new();
-    let mut in_subset = false;
-    let mut at = start + "<!DOCTYPE".len();
-
-    while let Some(character) = text[at..].chars().next() {
-        let rest = &text[at..];
-        match character {
-            '"' | '\'' => at += 2 + rest[1..].find(character).ok_or_else(unreadable)?,
-            '[' if !in_subset => {
-                in_subset = true;
-                at += 1;
-            }
-            ']' if in_subset => {
-                in_subset = false;
-                at += 1;
-            }
-            '>' if !in_subset => return Ok((entities, at + 1)),
-            '<' if in_subset && rest.starts_with("<!--") => {
-                at += rest.find("-->").ok_or_else(unreadable)? + 3;
-            }
-            '<' if in_subset && rest.starts_with("<?") => {
-                at += rest.find("?>").ok_or_else(unreadable)? + 2;
-            }
-            '<' if in_subset && rest.starts_with("<!ENTITY") => {
-                let (declaration, length) = entity_declaration(rest).ok_or_else(unreadable)?;
-                if let Some((name, value)) = declaration {
-                    entities.entry(name).or_insert(value);
-                }
-                at += length;
-            }
-            _ => at += character.len_utf8(),
-        }
-    }
-    Err(unreadable())
+/// An `<!ENTITY ...>` declaration read, and the text after it.
+struct Declaration<'a> {
+    /// Its name and quoted value; `None` for a parameter or external entity.
+    entity: Option<(&'a str, &'a str)>,
+    after: &'a str,
 }
 
 /// The name and quoted value of the declaration `<!ENTITY ...>` at the start
-/// of `rest`, and its length. The declaration is `None` for a parameter or
-/// external entity. `None` overall when it never ends.
-fn entity_declaration(rest: &str) -> Option<(Option<(&str, &str)>, usize)> {
+/// of `rest` (`None` for a parameter or external entity), and the text after
+/// it. `None` overall when it never ends.
+fn entity_declaration(rest: &str) -> Option<Declaration<'_>> {
     let mut quote = None;
-    let mut length = None;
+    let mut end = None;
     for (offset, character) in rest.char_indices() {
         match (quote, character) {
             (None, '"' | '\'') => quote = Some(character),
             (Some(open), character) if open == character => quote = None,
             (None, '>') => {
-                length = Some(offset + 1);
+                end = Some(offset);
                 break;
             }
             _ => {}
         }
     }
-    let length = length?;
+    let end = end?;
 
-    let body = rest["<!ENTITY".len()..length - 1].trim_start_matches(is_xml_space);
+    let body = rest.get(..end)?.strip_prefix("<!ENTITY")?;
     let declaration = body
+        .trim_start_matches(is_xml_space)
         .split_once(is_xml_space)
         .filter(|(name, _)| !name.starts_with('%'))
         .and_then(|(name, after)| {
             let after = after.trim_start_matches(is_xml_space);
             let open = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-            let inner = &after[1..];
-            Some((name, &inner[..inner.find(open)?]))
+            let (value, _) = after.strip_prefix(open)?.split_once(open)?;
+            Some((name, value))
         });
-    Some((declaration, length))
+    Some(Declaration {
+        entity: declaration,
+        after: rest.get(end + 1..)?,
+    })
 }
 
 fn in_svg_namespace(node: Node) -> bool {
@@ -521,11 +571,9 @@ impl StyleSheet {
     fn read(&mut self, css: &str) -> Result<(), SvgDocumentError> {
         let mut plain = String::with_capacity(css.len());
         let mut rest = css;
-        while let Some(start) = rest.find("/*") {
-            plain.push_str(&rest[..start]);
-            rest = rest[start + 2..]
-                .find("*/")
-                .map_or("", |end| &rest[start + 4 + end..]);
+        while let Some((code, comment)) = rest.split_once("/*") {
+            plain.push_str(code);
+            rest = comment.split_once("*/").map_or("", |(_, after)| after);
         }
         plain.push_str(rest);
 
@@ -692,26 +740,10 @@ fn drawn(contours: Vec<Contour>) -> Vec<Contour> {
         .into_iter()
         .filter(|contour| contour.len() >= 2)
         .map(|mut contour| {
-            drop_closing_repeat(&mut contour);
+            contour.drop_closing_repeat();
             contour
         })
         .collect()
-}
-
-/// Drops a closed contour's last on-curve point when it sits on the first,
-/// as a path that returns to its start before `Z` leaves it.
-fn drop_closing_repeat(contour: &mut Contour) {
-    if !contour.is_closed() || contour.len() < 3 {
-        return;
-    }
-    let points = contour.points_mut();
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return;
-    };
-    let repeats = last.is_on_curve() && last.x() == first.x() && last.y() == first.y();
-    if repeats {
-        points.pop();
-    }
 }
 
 /// Path data for a `rect`; `None` for one that draws nothing.
@@ -804,51 +836,129 @@ fn ellipse(node: Node, rx: f64, ry: f64) -> Result<Option<String>, SvgDocumentEr
 /// Path data for a `polyline` or `polygon`; `None` when it has fewer than two
 /// points.
 fn poly(node: Node, closed: bool) -> Option<String> {
-    let points: Vec<(f64, f64)> =
-        PointsParser::from(node.attribute("points").unwrap_or("")).collect();
+    let points: Vec<String> = PointsParser::from(node.attribute("points").unwrap_or(""))
+        .map(|(x, y)| format!("{x},{y}"))
+        .collect();
     if points.len() < 2 {
         return None;
     }
 
-    let mut path = String::new();
-    for (index, (x, y)) in points.into_iter().enumerate() {
-        path.push_str(if index == 0 { "M" } else { " L" });
-        let _ = write!(path, "{x},{y}");
-    }
-    if closed {
-        path.push_str(" Z");
-    }
-    Some(path)
+    let close = if closed { " Z" } else { "" };
+    Some(format!("M{}{close}", points.join(" L")))
 }
 
-/// Moves every point of `contour` by `transform`.
-fn place(contour: &mut Contour, transform: Affine) {
-    for point in contour.points_mut() {
-        let moved = transform * kurbo::Point::new(point.x(), point.y());
-        point.set_position(moved.x, moved.y);
-    }
+/// What this module asks of a contour beyond what it offers.
+trait ContourExt {
+    /// Drops a closed contour's last on-curve point when it sits on the
+    /// first, as a path that returns to its start before `Z` leaves it.
+    fn drop_closing_repeat(&mut self);
+
+    /// Moves every point by `transform`.
+    fn place(&mut self, transform: Affine);
+
+    /// Moves every point into the em: scaled by `scale`, flipped so y runs
+    /// up, with the left edge of `bounds` at x = 0 and its bottom edge at
+    /// y = 0.
+    fn fit_point_positions(&mut self, bounds: Rect, scale: f64);
+
+    /// An error unless every coordinate is a finite number.
+    fn ensure_finite(&self) -> Result<(), SvgDocumentError>;
+
+    /// A key shared by contours that draw the same outline, wherever they
+    /// start and whichever way they run.
+    fn outline_key(&self) -> Vec<OutlinePoint>;
+
+    /// The signed area of the points taken as a polygon: positive when they
+    /// run counter-clockwise.
+    fn control_polygon_area(&self) -> f64;
 }
 
-/// Moves every point of `contour` into the em: scaled by `scale`, flipped so
-/// y runs up, with the left edge of `bounds` at x = 0 and its bottom edge at
-/// y = 0.
-fn fit_point_positions(contour: &mut Contour, bounds: Rect, scale: f64) {
-    for point in contour.points_mut() {
-        let x = (point.x() - bounds.x0) * scale;
-        let y = (bounds.y1 - point.y()) * scale;
-        point.set_position(x, y);
-    }
-}
+/// A point of an outline in ten-thousandths of a unit, and whether it is on
+/// the curve.
+type OutlinePoint = (i64, i64, bool);
 
-fn ensure_finite(contour: &Contour) -> Result<(), SvgDocumentError> {
-    let finite = contour
-        .points()
-        .iter()
-        .all(|point| point.x().is_finite() && point.y().is_finite());
-    if finite {
-        Ok(())
-    } else {
-        Err(SvgDocumentError::NotFinite)
+impl ContourExt for Contour {
+    fn drop_closing_repeat(&mut self) {
+        if !self.is_closed() || self.len() < 3 {
+            return;
+        }
+        let points = self.points_mut();
+        let (Some(first), Some(last)) = (points.first(), points.last()) else {
+            return;
+        };
+        let repeats = last.is_on_curve() && last.x() == first.x() && last.y() == first.y();
+        if repeats {
+            points.pop();
+        }
+    }
+
+    fn place(&mut self, transform: Affine) {
+        for point in self.points_mut() {
+            let moved = transform * kurbo::Point::new(point.x(), point.y());
+            point.set_position(moved.x, moved.y);
+        }
+    }
+
+    fn fit_point_positions(&mut self, bounds: Rect, scale: f64) {
+        for point in self.points_mut() {
+            let x = (point.x() - bounds.x0) * scale;
+            let y = (bounds.y1 - point.y()) * scale;
+            point.set_position(x, y);
+        }
+    }
+
+    fn ensure_finite(&self) -> Result<(), SvgDocumentError> {
+        let finite = self
+            .points()
+            .iter()
+            .all(|point| point.x().is_finite() && point.y().is_finite());
+        if finite {
+            Ok(())
+        } else {
+            Err(SvgDocumentError::NotFinite)
+        }
+    }
+
+    fn outline_key(&self) -> Vec<OutlinePoint> {
+        // Fitted coordinates lie within a few em, so ten-thousandths fit an i64.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "fitted coordinates are a few thousand at most"
+        )]
+        let quantised = |value: f64| (value * 1e4).round() as i64;
+        let mut forward: Vec<OutlinePoint> = self
+            .points()
+            .iter()
+            .map(|point| {
+                (
+                    quantised(point.x()),
+                    quantised(point.y()),
+                    point.is_on_curve(),
+                )
+            })
+            .collect();
+        let mut backward = forward.clone();
+        backward.reverse();
+
+        for points in [&mut forward, &mut backward] {
+            let start = points
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, point)| **point)
+                .map_or(0, |(index, _)| index);
+            points.rotate_left(start);
+        }
+        forward.min(backward)
+    }
+
+    fn control_polygon_area(&self) -> f64 {
+        let points = self.points();
+        points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(a, b)| a.x() * b.y() - b.x() * a.y())
+            .sum::<f64>()
+            / 2.0
     }
 }
 
@@ -907,6 +1017,56 @@ impl Budget {
         self.spend_vertices(1)?;
         Ok(vertices.into_iter().collect())
     }
+    /// Where `point` lies against `outline`.
+    fn side_of(
+        &mut self,
+        point: kurbo::Point,
+        outline: &Polygon,
+    ) -> Result<Side, SvgDocumentError> {
+        self.spend_work(2 * outline.len())?;
+        let on_edge = outline.edges().any(|edge| {
+            let along = edge.p1 - edge.p0;
+            let length = along.hypot2();
+            let t = if length == 0.0 {
+                0.0
+            } else {
+                ((point - edge.p0).dot(along) / length).clamp(0.0, 1.0)
+            };
+            (edge.p0 + along * t).distance(point) < ON_EDGE
+        });
+        if on_edge {
+            return Ok(Side::On);
+        }
+        Ok(if outline.contains(point) {
+            Side::Inside
+        } else {
+            Side::Outside
+        })
+    }
+
+    /// Whether `inner` lies within `outer`, touching its edges allowed.
+    /// Contours that cross are not told apart from ones that do not nest.
+    fn nests_in(&mut self, inner: &Polygon, outer: &Polygon) -> Result<bool, SvgDocumentError> {
+        let midpoints: Vec<kurbo::Point> = inner
+            .edges()
+            .map(|edge| edge.p0.midpoint(edge.p1))
+            .collect();
+        let vertices: Vec<kurbo::Point> = inner.edges().map(|edge| edge.p0).collect();
+        for samples in [vertices, midpoints] {
+            let mut strictly_inside = false;
+            for point in samples {
+                match self.side_of(point, outer)? {
+                    Side::Outside => return Ok(false),
+                    Side::Inside => strictly_inside = true,
+                    Side::On => {}
+                }
+            }
+            if strictly_inside {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// Where a point lies against an outline.
@@ -916,107 +1076,20 @@ enum Side {
     Outside,
 }
 
-fn side_of(
-    point: kurbo::Point,
-    outline: &Polygon,
-    budget: &mut Budget,
-) -> Result<Side, SvgDocumentError> {
-    budget.spend_work(2 * outline.len())?;
-    let on_edge = outline.edges().any(|edge| {
-        let along = edge.p1 - edge.p0;
-        let length = along.hypot2();
-        let t = if length == 0.0 {
-            0.0
-        } else {
-            ((point - edge.p0).dot(along) / length).clamp(0.0, 1.0)
-        };
-        (edge.p0 + along * t).distance(point) < ON_EDGE
-    });
-    if on_edge {
-        return Ok(Side::On);
-    }
-    Ok(if outline.contains(point) {
-        Side::Inside
-    } else {
-        Side::Outside
-    })
-}
-
-/// Whether `inner` lies within `outer`, touching its edges allowed. Contours
-/// that cross are not told apart from ones that do not nest.
-fn nests_in(
-    inner: &Polygon,
-    outer: &Polygon,
-    budget: &mut Budget,
-) -> Result<bool, SvgDocumentError> {
-    let midpoints: Vec<kurbo::Point> = inner
-        .edges()
-        .map(|edge| edge.p0.midpoint(edge.p1))
-        .collect();
-    let vertices: Vec<kurbo::Point> = inner.edges().map(|edge| edge.p0).collect();
-    for samples in [vertices, midpoints] {
-        let mut strictly_inside = false;
-        for point in samples {
-            match side_of(point, outer, budget)? {
-                Side::Outside => return Ok(false),
-                Side::Inside => strictly_inside = true,
-                Side::On => {}
-            }
-        }
-        if strictly_inside {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// A key shared by contours that draw the same outline, wherever they start
-/// and whichever way they run.
-fn outline_key(contour: &Contour) -> Vec<(i64, i64, bool)> {
-    // Fitted coordinates lie within a few em, so ten-thousandths fit an i64.
-    #[allow(clippy::cast_possible_truncation)]
-    let quantised = |value: f64| (value * 1e4).round() as i64;
-    let points: Vec<(i64, i64, bool)> = contour
-        .points()
-        .iter()
-        .map(|point| {
-            (
-                quantised(point.x()),
-                quantised(point.y()),
-                point.is_on_curve(),
-            )
-        })
-        .collect();
-    let from_lowest = |points: &[(i64, i64, bool)]| {
-        let start = points
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, point)| **point)
-            .map_or(0, |(index, _)| index);
-        let mut turned = points[start..].to_vec();
-        turned.extend_from_slice(&points[..start]);
-        turned
-    };
-    let forward = from_lowest(&points);
-    let mut backward = points;
-    backward.reverse();
-    forward.min(from_lowest(&backward))
-}
-
 /// Drops closed contours that cancel by even-odd parity: of contours drawing
 /// the same outline, none survive when their count is even and one when it
 /// is odd.
 fn cancel_coincident(contours: &mut Vec<Contour>) {
-    let mut seen: HashMap<Vec<(i64, i64, bool)>, usize> = HashMap::new();
+    let mut seen: HashMap<Vec<OutlinePoint>, usize> = HashMap::new();
     for contour in contours.iter().filter(|contour| contour.is_closed()) {
-        *seen.entry(outline_key(contour)).or_default() += 1;
+        *seen.entry(contour.outline_key()).or_default() += 1;
     }
-    let mut kept_once: HashSet<Vec<(i64, i64, bool)>> = HashSet::new();
+    let mut kept_once: HashSet<Vec<OutlinePoint>> = HashSet::new();
     contours.retain(|contour| {
         if !contour.is_closed() {
             return true;
         }
-        let key = outline_key(contour);
+        let key = contour.outline_key();
         let count = seen.get(&key).copied().unwrap_or(1);
         count % 2 == 1 && kept_once.insert(key)
     });
@@ -1039,41 +1112,57 @@ fn orient_by_depth(
     }
     cancel_coincident(contours);
 
-    let closed: Vec<usize> = contours
+    let rings = contours
         .iter()
-        .enumerate()
-        .filter(|(_, contour)| contour.is_closed())
-        .map(|(index, _)| index)
-        .collect();
-    let outlines = closed
-        .iter()
-        .map(|&index| budget.flatten(&contours[index]))
-        .collect::<Result<Vec<Polygon>, _>>()?;
-    let boxes: Vec<Rect> = closed
-        .iter()
-        .map(|&index| BezPath::from(&contours[index]).bounding_box())
-        .collect();
+        .filter(|contour| contour.is_closed())
+        .map(|contour| Ring::of(contour, budget))
+        .collect::<Result<Vec<Ring>, _>>()?;
 
-    for (position, &index) in closed.iter().enumerate() {
-        let area = outlines[position].area();
-        if outlines[position].len() < 3 || area == 0.0 {
+    let mut reversals = Vec::with_capacity(rings.len());
+    for (position, ring) in rings.iter().enumerate() {
+        let area = ring.outline.area();
+        if ring.outline.len() < 3 || area == 0.0 {
+            reversals.push(false);
             continue;
         }
 
         let mut depth = 0;
-        for other in (0..closed.len()).filter(|&other| other != position) {
-            let candidate =
-                outlines[other].len() >= 3 && boxes[other].contains_rect(boxes[position]);
-            if candidate && nests_in(&outlines[position], &outlines[other], budget)? {
+        for (_, outer) in rings
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != position)
+        {
+            let candidate = outer.outline.len() >= 3 && outer.bounds.contains_rect(ring.bounds);
+            if candidate && budget.nests_in(&ring.outline, &outer.outline)? {
                 depth += 1;
             }
         }
         let counter_clockwise = depth % 2 == 0;
-        if (area > 0.0) != counter_clockwise {
-            contours[index].reverse();
+        reversals.push((area > 0.0) != counter_clockwise);
+    }
+
+    let closed = contours.iter_mut().filter(|contour| contour.is_closed());
+    for (contour, reverse) in closed.zip(reversals) {
+        if reverse {
+            contour.reverse();
         }
     }
     Ok(())
+}
+
+/// A closed contour as an outline to test containment against.
+struct Ring {
+    outline: Polygon,
+    bounds: Rect,
+}
+
+impl Ring {
+    fn of(contour: &Contour, budget: &mut Budget) -> Result<Self, SvgDocumentError> {
+        Ok(Self {
+            outline: budget.flatten(contour)?,
+            bounds: BezPath::from(contour).bounding_box(),
+        })
+    }
 }
 
 /// Turns a nonzero element so its largest closed contour runs
@@ -1084,25 +1173,13 @@ fn face_outer_contours_alike(contours: &mut [Contour]) {
     let outer_area = contours
         .iter()
         .filter(|contour| contour.is_closed())
-        .map(control_polygon_area)
+        .map(ContourExt::control_polygon_area)
         .max_by(|left, right| left.abs().total_cmp(&right.abs()));
     if outer_area.is_some_and(|area| area < 0.0) {
         for contour in contours.iter_mut().filter(|contour| contour.is_closed()) {
             contour.reverse();
         }
     }
-}
-
-/// The signed area of a contour's points taken as a polygon: positive when
-/// they run counter-clockwise.
-fn control_polygon_area(contour: &Contour) -> f64 {
-    let points = contour.points();
-    points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a.x() * b.y() - b.x() * a.y())
-        .sum::<f64>()
-        / 2.0
 }
 
 #[cfg(test)]
@@ -1354,9 +1431,10 @@ mod tests {
 
     #[test]
     fn illustrators_namespace_entities_do_not_count_against_ordinary_text() {
-        let entities: String = (0..10)
+        let entities: Vec<String> = (0..10)
             .map(|i| format!(r#"<!ENTITY ns_{i} "http://ns.adobe.com/Extensibility/{i}.0/">"#))
             .collect();
+        let entities = entities.concat();
         let text = "Tom &amp; Jerry ".repeat(5_000);
         let svg = format!(
             r#"<?xml version="1.0"?><!DOCTYPE svg [ {entities} ]><svg xmlns:x="&ns_0;"><desc>{text}</desc><rect width="1" height="1"/></svg>"#
@@ -1424,7 +1502,8 @@ mod tests {
 
     #[test]
     fn a_style_sheet_with_endless_selectors_and_declarations_stays_linear() {
-        let classes: String = (0..5_000).map(|i| format!(".c{i},")).collect();
+        let classes: Vec<String> = (0..5_000).map(|i| format!(".c{i},")).collect();
+        let classes = classes.concat();
         let declarations = "fill-rule:evenodd;".repeat(5_000);
         let svg = format!(
             r#"<svg><style>{classes}.last {{ {declarations} }}</style><rect class="c1" width="1" height="1"/></svg>"#
@@ -1435,9 +1514,10 @@ mod tests {
 
     #[test]
     fn a_style_sheet_that_declares_too_many_classes_is_refused() {
-        let rules: String = (0..100_001)
+        let rules: Vec<String> = (0..100_001)
             .map(|i| format!(".c{i}{{display:none}}"))
             .collect();
+        let rules = rules.concat();
         let svg = format!(r#"<svg><style>{rules}</style><rect width="1" height="1"/></svg>"#);
 
         assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
@@ -1528,7 +1608,7 @@ mod tests {
     #[test]
     fn a_large_realistic_even_odd_shape_still_imports() {
         // 400 rings, each a circle with a hole, laid out on a grid.
-        let rings: String = (0..400)
+        let rings: Vec<String> = (0..400)
             .map(|i| {
                 let (x, y) = ((i % 20) * 30, (i / 20) * 30);
                 format!(
@@ -1537,6 +1617,7 @@ mod tests {
                 )
             })
             .collect();
+        let rings = rings.concat();
         let svg = format!(r#"<svg><path fill-rule="evenodd" d="{rings}"/></svg>"#);
 
         let imported = import(&svg);
