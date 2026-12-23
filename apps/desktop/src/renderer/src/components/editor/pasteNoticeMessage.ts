@@ -11,5 +11,7 @@ export function pasteNoticeMessage(kind: PasteNoticeKind): string {
       return "Can't read this SVG.";
     case "partial":
       return "Pasted without text, images or symbols.";
+    case "no-destination":
+      return "Open a glyph and select a master to paste.";
   }
 }

@@ -11,7 +11,6 @@ import { LeftSidebar } from "@/components/editor/LeftSidebar";
 import { RightSidebar } from "@/components/editor/RightSidebar";
 import { Canvas } from "@/components/editor/Canvas";
 import { CanvasContextMenu } from "@/components/editor/CanvasContextMenu";
-import { PasteToasts } from "@/components/editor/PasteToasts";
 import { useEditor, useFontSession } from "@/workspace/WorkspaceContext";
 import { FloatingToolbar } from "@shift/editor/ui";
 import { useOpenedGlyph } from "@/context/GlyphCatalogContext";
@@ -119,13 +118,11 @@ export const Editor = () => {
   if (!ready) return null;
 
   return (
-    <PasteToasts>
-      <EditorLayout>
-        <CanvasContextMenu>
-          <Canvas />
-        </CanvasContextMenu>
-      </EditorLayout>
-    </PasteToasts>
+    <EditorLayout>
+      <CanvasContextMenu>
+        <Canvas />
+      </CanvasContextMenu>
+    </EditorLayout>
   );
 };
 

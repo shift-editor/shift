@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Outline, OutlineContour } from "@/testing/reads";
 import { expectEdit } from "@/testing/expectEdit";
-import { useTestEditor } from "@/testing/fontFixture";
+import { useTestEditor, WEIGHT } from "@/testing/fontFixture";
 
 const editor = useTestEditor();
 
@@ -135,6 +135,17 @@ describe("pasting SVG from another app", () => {
     expect(third).toEqual([40, -40, 1040, 960]);
   });
 
+  it("puts two pastes made at once on different offsets", async () => {
+    editor.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    const results = await Promise.all([editor.paste(), editor.paste()]);
+
+    expect(results).toEqual([true, true]);
+    const [first, second] = (await editor.outline()).map((contour) => extent([contour]));
+    expect(first).toEqual([0, 0, 1000, 1000]);
+    expect(second).toEqual([20, -20, 1020, 980]);
+  });
+
   it("steps from the start again for newly copied content", async () => {
     editor.copyFromAnotherApp({ text: SQUARE_SVG });
     await editor.paste();
@@ -256,5 +267,31 @@ describe("pasting what cannot be used", () => {
     expect(await editor.paste()).toBe(false);
 
     expect(editor.pasteNotice()).toBe("unsupported");
+  });
+});
+
+describe("pasting where there is no drawing to paste into", () => {
+  const variable = useTestEditor({ axes: [WEIGHT] });
+
+  it("says to open a glyph and pick a master, inserts nothing, and keeps the offset", async () => {
+    variable.setLocation({ wght: 550 });
+    variable.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    expect(await variable.paste()).toBe(false);
+
+    expect(variable.pasteNotice()).toBe("no-destination");
+    expect(await variable.outline()).toEqual([]);
+
+    variable.setLocation({ wght: 400 });
+    expect(await variable.paste()).toBe(true);
+    expect(extent(await variable.outline())).toEqual([0, 0, 1000, 1000]);
+  });
+
+  it("says nothing between masters when the clipboard is empty", async () => {
+    variable.setLocation({ wght: 550 });
+
+    expect(await variable.paste()).toBe(false);
+
+    expect(variable.pasteNotice()).toBeNull();
   });
 });

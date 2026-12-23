@@ -15,6 +15,7 @@ import {
   convertPreview,
   openFontFromLauncher,
   sessionMode,
+  writeClipboardHtml,
   writeClipboardText,
 } from "./fixtures/documentLifecycle";
 import { glyphSearch, openFontInfo } from "./fixtures/appLocators";
@@ -588,6 +589,22 @@ convertiblePreviewTest(
     await expect
       .poll(() => applicationMenuItemEnabled(workspacePage, electronApp, "edit.copy"))
       .toBe(true);
+  },
+);
+
+authoredTest(
+  "Edit > Paste says once why nothing was pasted, in the grid and in the editor",
+  async ({ electronApp, page, editor }) => {
+    const message = page.getByText("Can't paste this format. In Figma, use Copy as SVG.");
+    await writeClipboardHtml(electronApp, "<b>copied from Figma</b>");
+
+    await clickApplicationMenuItem(page, electronApp, "edit.paste");
+    await expect(message).toHaveCount(1);
+    await expect(message).toBeHidden({ timeout: 10_000 });
+
+    await editor.openGlyphByName("A");
+    await clickApplicationMenuItem(page, electronApp, "edit.paste");
+    await expect(message).toHaveCount(1);
   },
 );
 
