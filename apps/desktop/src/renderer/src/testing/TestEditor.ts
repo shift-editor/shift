@@ -200,11 +200,28 @@ class InMemorySystemClipboard implements SystemClipboard {
     this.buffer = text;
     this.html = false;
   }
+  /** Settles when the held reads may go on; null while none is held. */
+  #held: Promise<void> | null = null;
+  #release: (() => void) | null = null;
+  /** Holds every read until {@link releaseReads}. */
+  holdReads(): void {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#held = promise;
+    this.#release = resolve;
+  }
+  releaseReads(): void {
+    this.#held = null;
+    const release = this.#release;
+    this.#release = null;
+    if (release) release();
+  }
   async availableFormats(): Promise<readonly string[]> {
+    await this.#held;
     const text = this.buffer.length > 0 ? ["text/plain"] : [];
     return this.html ? [...text, "text/html"] : text;
   }
   async readText(): Promise<string> {
+    await this.#held;
     return this.buffer;
   }
 }
@@ -486,6 +503,8 @@ export class TestEditor extends Editor implements EditorTestSurface {
   #placeGlyph(glyphId: GlyphId): void {
     if (!this.glyphForId(glyphId)) throw new Error("placed glyph is not loaded");
     if (!this.#tabs.openGlyph(glyphId).node) throw new Error("placed glyph is not loaded");
+    // The window shows the glyph's tab, as it does once the grid opens it.
+    this.#route.navigate(editorPath(glyphId));
   }
 
   /**
@@ -931,13 +950,13 @@ export class TestEditor extends Editor implements EditorTestSurface {
   }
 
   async runCommand(id: EditorCommandId): Promise<boolean> {
-    const handled = await runRendererCommand(this, id);
+    const handled = await runRendererCommand(this, id, () => this.drawingShown());
     await this.settle();
     return handled;
   }
 
   async duplicate(): Promise<boolean> {
-    return runRendererCommand(this, "edit.duplicate");
+    return runRendererCommand(this, "edit.duplicate", () => this.drawingShown());
   }
 
   combineSelectedContours(operation: "union" | "intersect" | "subtract"): Promise<boolean> {
@@ -982,8 +1001,19 @@ export class TestEditor extends Editor implements EditorTestSurface {
   }
 
   pasteFromMenu(): Promise<boolean> {
-    const navigation = new WindowNavigation(this, this.#tabs, this.#route);
-    return runRendererCommand(this, "edit.paste", () => navigation.drawingShown());
+    return runRendererCommand(this, "edit.paste", () => this.drawingShown());
+  }
+
+  drawingShown(): boolean {
+    return new WindowNavigation(this, this.#tabs, this.#route).drawingShown();
+  }
+
+  holdClipboardReads(): void {
+    this.#clipboard.holdReads();
+  }
+
+  releaseClipboardReads(): void {
+    this.#clipboard.releaseReads();
   }
 
   setGlyphIdentity(name: string, newName: string, unicodes: readonly number[]): void {

@@ -70,7 +70,7 @@ export function reverseContours(editor: Editor, contourIds: Iterable<ContourId>)
 export async function runRendererCommand(
   editor: Editor,
   id: EditorCommandId,
-  drawingShown: () => boolean = () => true,
+  drawingShown: () => boolean,
 ): Promise<boolean> {
   if (TEXT_EDIT_COMMANDS.has(id)) {
     const textResult = await runFocusedTextEditCommand(id);

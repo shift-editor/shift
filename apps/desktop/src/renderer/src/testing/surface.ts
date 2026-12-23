@@ -296,6 +296,15 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
    * screen: nothing goes into the glyph the overview's grid selects.
    */
   pasteFromMenu(): Promise<boolean>;
+  /** Whether a drawing is on screen, as the window's navigation answers it. Test-only. */
+  drawingShown(): boolean;
+  /**
+   * Holds every clipboard read until {@link releaseClipboardReads}, so a test can change
+   * the screen while a paste waits for the clipboard. Test-only.
+   */
+  holdClipboardReads(): void;
+  /** Lets the clipboard reads held by {@link holdClipboardReads} go on. Test-only. */
+  releaseClipboardReads(): void;
   /** Clicks a glyph in the font overview, which shows it on the overview's own page. */
   selectGlyphInOverview(name: string): Promise<void>;
   /** Combines the two selected closed contours, as the sidebar's boolean buttons do. */

@@ -68,7 +68,9 @@ describe("preview editor commands", () => {
   const editor = useTestEditor({ mode: "preview" });
 
   it("does not create canvas selection through Select All", async () => {
-    expect(await runRendererCommand(editor.asEditor(), "edit.selectAll")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.selectAll", () => editor.drawingShown()),
+    ).toBe(false);
     expect(editor.selectionIds()).toEqual([]);
   });
 });
@@ -96,7 +98,11 @@ describe("Make First Point", () => {
     editor.select([pointId]);
 
     expect(canMakeFirstPoint(editor.asEditor())).toBe(true);
-    expect(await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(true);
     expect(canMakeFirstPoint(editor.asEditor())).toBe(false);
     const after = await firstContour(editor);
     expect(after.closed).toBe(true);
@@ -122,16 +128,32 @@ describe("Make First Point", () => {
     const ids = before.points.map((point) => point.id as PointId);
     editor.select([ids[3]!]);
     expect(canMakeFirstPoint(editor.asEditor())).toBe(false);
-    expect(await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(false);
     editor.select([ids[1]!, ids[2]!]);
     expect(canMakeFirstPoint(editor.asEditor())).toBe(false);
-    expect(await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(false);
     editor.select([ids[0]!]);
     expect(canMakeFirstPoint(editor.asEditor())).toBe(false);
-    expect(await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(false);
     editor.select([]);
     expect(canMakeFirstPoint(editor.asEditor())).toBe(false);
-    expect(await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(false);
     expect((await firstContour(editor)).points).toEqual(before.points);
 
     await editor.undo();
@@ -147,7 +169,11 @@ describe("Make First Point", () => {
     editor.select([middle]);
 
     expect(canMakeFirstPoint(editor.asEditor())).toBe(false);
-    expect(await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "glyph.makeFirstPoint", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(false);
     const [, after] = await editor.outline();
     expect(after?.closed).toBe(false);
     expect(after?.points).toEqual(open.points);
@@ -167,13 +193,21 @@ describe("empty and invalid editor operations", () => {
 
   it("refuses deletion and duplication without selected geometry", async () => {
     expect(await editor.deleteSelection()).toBe(false);
-    expect(await runRendererCommand(editor.asEditor(), "edit.duplicate")).toBe(false);
-    expect(await runRendererCommand(editor.asEditor(), "edit.deselect")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.duplicate", () => editor.drawingShown()),
+    ).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.deselect", () => editor.drawingShown()),
+    ).toBe(false);
     expect(await pointCount(editor)).toBe(0);
   });
 
   it("refuses contour commands without a valid contour selection", async () => {
-    expect(await runRendererCommand(editor.asEditor(), "glyph.reverseSelectedContour")).toBe(false);
+    expect(
+      await runRendererCommand(editor.asEditor(), "glyph.reverseSelectedContour", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(false);
     expect(await editor.outline()).toEqual([]);
   });
 
@@ -190,7 +224,9 @@ describe("empty and invalid editor operations", () => {
     editor.selectAll();
     const originalSelection = editor.selectionIds();
 
-    expect(await runRendererCommand(editor.asEditor(), "edit.duplicate")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.duplicate", () => editor.drawingShown()),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(4);
     const duplicateSelection = editor.selectionIds();
     expect(duplicateSelection).toHaveLength(2);
@@ -202,16 +238,22 @@ describe("empty and invalid editor operations", () => {
     expect(await pointCount(editor)).toBe(4);
     expect(editor.selectionIds()).toEqual(duplicateSelection);
 
-    expect(await runRendererCommand(editor.asEditor(), "edit.deselect")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.deselect", () => editor.drawingShown()),
+    ).toBe(true);
     expect(editor.selectionIds()).toEqual([]);
   });
 
   it("routes native View commands through the canvas editor", async () => {
     const originalZoom = editor.zoomLevel();
 
-    expect(await runRendererCommand(editor.asEditor(), "view.zoomIn")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "view.zoomIn", () => editor.drawingShown()),
+    ).toBe(true);
     expect(editor.zoomLevel()).toBeGreaterThan(originalZoom);
-    expect(await runRendererCommand(editor.asEditor(), "view.zoomOut")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "view.zoomOut", () => editor.drawingShown()),
+    ).toBe(true);
     expect(editor.zoomLevel()).toBeCloseTo(originalZoom);
   });
 
@@ -223,28 +265,50 @@ describe("empty and invalid editor operations", () => {
     ]);
     const originalPointCount = await pointCount(editor);
 
-    expect(await runRendererCommand(editor.asEditor(), "edit.selectAll")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.selectAll", () => editor.drawingShown()),
+    ).toBe(true);
     expect(editor.selectionIds()).toHaveLength(originalPointCount);
-    expect(await runRendererCommand(editor.asEditor(), "edit.copy")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.copy", () => editor.drawingShown()),
+    ).toBe(true);
     expect(editor.clipboardText()).not.toBe("");
 
-    expect(await runRendererCommand(editor.asEditor(), "edit.paste")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.paste", () => editor.drawingShown()),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(originalPointCount * 2);
 
-    expect(await runRendererCommand(editor.asEditor(), "edit.undo")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.undo", () => editor.drawingShown()),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(originalPointCount);
-    expect(await runRendererCommand(editor.asEditor(), "edit.redo")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.redo", () => editor.drawingShown()),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(originalPointCount * 2);
 
-    expect(await runRendererCommand(editor.asEditor(), "edit.deleteSelection")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.deleteSelection", () =>
+        editor.drawingShown(),
+      ),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(originalPointCount);
-    expect(await runRendererCommand(editor.asEditor(), "edit.undo")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.undo", () => editor.drawingShown()),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(originalPointCount * 2);
 
-    expect(await runRendererCommand(editor.asEditor(), "edit.selectAll")).toBe(true);
-    expect(await runRendererCommand(editor.asEditor(), "edit.cut")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.selectAll", () => editor.drawingShown()),
+    ).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.cut", () => editor.drawingShown()),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(0);
-    expect(await runRendererCommand(editor.asEditor(), "edit.undo")).toBe(true);
+    expect(
+      await runRendererCommand(editor.asEditor(), "edit.undo", () => editor.drawingShown()),
+    ).toBe(true);
     expect(await pointCount(editor)).toBe(originalPointCount * 2);
   });
 });

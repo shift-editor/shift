@@ -16,6 +16,8 @@ export interface KeyContext {
   canvasActive: boolean;
   activeTool: ToolName | null;
   editor: KeyboardEditorActions;
+  /** Whether a drawing is on screen now; Paste checks it again when it inserts. */
+  drawingShown: () => boolean;
   toolManager: KeyboardToolManagerActions;
 }
 
