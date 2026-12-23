@@ -51,6 +51,7 @@ export type RendererToMain = {
   /** Opens this build's config folder in the system file manager. */
   "config.reveal": () => void;
   "clipboard.readText": () => string;
+  "clipboard.availableFormats": () => readonly string[];
   /** Shows a native folder chooser for an export; resolves null when canceled. */
   "exports.chooseFolder": (defaultPath: string | null) => string | null;
   "exports.reveal": (path: string) => void;

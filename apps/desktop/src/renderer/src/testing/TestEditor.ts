@@ -81,7 +81,7 @@ import {
 } from "@shift/types";
 import { segmentIdFor, type Contour } from "@shift/glyph-state";
 import type { SideLink } from "@shift/wasm/protocol";
-import type { SystemClipboard } from "@shift/editor/clipboard";
+import type { PasteNoticeKind, SystemClipboard } from "@shift/editor/clipboard";
 import { createWorkspaceStack, type WorkspaceStack } from "./workspaceStack";
 import type {
   GlyphNode,
@@ -193,8 +193,15 @@ function recordingSurface() {
 
 class InMemorySystemClipboard implements SystemClipboard {
   buffer = "";
+  /** Whether the clipboard also offers `text/html`, as a browser or Figma copy does. */
+  html = false;
   async writeText(text: string): Promise<void> {
     this.buffer = text;
+    this.html = false;
+  }
+  async availableFormats(): Promise<readonly string[]> {
+    const text = this.buffer.length > 0 ? ["text/plain"] : [];
+    return this.html ? [...text, "text/html"] : text;
   }
   async readText(): Promise<string> {
     return this.buffer;
@@ -1801,6 +1808,15 @@ export class TestEditor extends Editor implements EditorTestSurface {
 
   clipboardText(): string {
     return this.#clipboard.buffer;
+  }
+
+  copyFromAnotherApp({ text = "", html = false }: { text?: string; html?: boolean }): void {
+    this.#clipboard.buffer = text;
+    this.#clipboard.html = html;
+  }
+
+  pasteNotice(): PasteNoticeKind | null {
+    return this.pasteNoticeCell.peek()?.kind ?? null;
   }
 
   toolCursor(): string {

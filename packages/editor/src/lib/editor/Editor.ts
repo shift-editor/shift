@@ -97,6 +97,7 @@ import {
 import {
   Clipboard,
   ClipboardSelection,
+  type PasteNotice,
   type PasteOptions,
   type ShiftContent,
   type SystemClipboard,
@@ -2963,19 +2964,25 @@ export class Editor {
   }
 
   /**
+   * What the latest paste said about the clipboard: content it could not use,
+   * or part of a document it left out. Null before any.
+   */
+  public get pasteNoticeCell(): Signal<PasteNotice | null> {
+    return this.#clipboard.noticeCell;
+  }
+
+  /**
    * Reads the system clipboard and inserts supported content.
    *
    * @returns `true` when content was inserted, otherwise `false`.
    */
   public async paste(): Promise<boolean> {
-    const result = await this.#clipboard.read();
+    const result = await this.#clipboard.read({ unitsPerEm: this.font.metrics.unitsPerEm });
 
     switch (result.kind) {
       case "content": {
         const inserted = this.history.capture("Paste", () => {
-          const ids = this.insertContent(result.content, {
-            offset: this.#clipboard.nextPasteOffset(),
-          });
+          const ids = this.insertContent(result.content, { offset: result.offset });
           if (!ids) return false;
 
           this.selection.select(ids);
@@ -2984,6 +2991,7 @@ export class Editor {
         });
         if (!inserted) return false;
 
+        this.#clipboard.confirmPaste(result);
         await this.font.editCoordinator.settled();
         return true;
       }

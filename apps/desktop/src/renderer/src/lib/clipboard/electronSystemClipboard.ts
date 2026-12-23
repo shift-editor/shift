@@ -13,4 +13,7 @@ export const electronSystemClipboard: SystemClipboard = {
   readText(): Promise<string> {
     return getShiftHost().clipboard.readText();
   },
+  availableFormats(): Promise<readonly string[]> {
+    return getShiftHost().clipboard.availableFormats();
+  },
 };

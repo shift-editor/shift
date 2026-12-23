@@ -17,6 +17,7 @@
  * lint allows it only as a call argument, for code under test that takes an
  * `Editor`.
  */
+import type { PasteNoticeKind } from "@shift/editor/clipboard";
 import type { GlyphSourceRow } from "@/types/glyphAxes";
 import type { ControlOperation } from "@/agent/AgentControl";
 import type {
@@ -694,6 +695,13 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   toolShortcuts(): readonly ToolShortcut[];
   /** The text on the system clipboard, as another app would paste it. Test-only: not agent data. */
   clipboardText(): string;
+  /**
+   * Replaces the system clipboard with what another app copied: `text` as plain text, and
+   * whether it also offers `text/html`, as Figma's plain copy does. Test-only.
+   */
+  copyFromAnotherApp(offer: { text?: string; html?: boolean }): void;
+  /** What the latest paste said about the clipboard, as the toast shows it; null before any. Test-only. */
+  pasteNotice(): PasteNoticeKind | null;
   /** The CSS cursor the editor shows. Test-only: not agent data. */
   shownCursor(): string;
   /** The cursor the active tool asks for, by name (`move`, `bend`, `nwse-resize`). Test-only. */

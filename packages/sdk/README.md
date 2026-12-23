@@ -33,6 +33,7 @@ import { ShiftEditorChrome } from "@shift-editor/sdk/ui";
 import "@shift-editor/sdk/style.css";
 
 const clipboard: SystemClipboard = {
+  availableFormats: async () => (await navigator.clipboard.read()).flatMap((item) => item.types),
   readText: () => navigator.clipboard.readText(),
   writeText: (value) => navigator.clipboard.writeText(value),
 };

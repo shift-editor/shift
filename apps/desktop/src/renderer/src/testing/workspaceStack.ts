@@ -172,7 +172,11 @@ export async function openPreviewStack(sourcePath: string): Promise<PreviewStack
       client,
       layers: layerReaderHost(),
       glyphInfo: getGlyphInfo(),
-      clipboard: { writeText: async () => {}, readText: async () => "" },
+      clipboard: {
+        writeText: async () => {},
+        readText: async () => "",
+        availableFormats: async () => [],
+      },
     });
     return {
       font: preview.font,

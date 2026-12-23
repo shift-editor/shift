@@ -601,6 +601,10 @@ export class App {
     ipc.handle(ipcMain, "clipboard.readText", () => {
       return clipboard.readText();
     });
+    ipc.handle(ipcMain, "clipboard.availableFormats", async () => {
+      const items = await clipboard.read();
+      return items.flatMap((item) => item.types);
+    });
     ipc.handle(ipcMain, "clipboard.writeText", (_event, text) => {
       clipboard.writeText(text);
     });

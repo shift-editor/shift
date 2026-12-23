@@ -60,10 +60,61 @@ export interface ClipboardOffer {
 
 export type ClipboardSource = "shift" | "svg" | "fontra" | "glyphs" | "image";
 
+/**
+ * Why pasted content could not be used, or all of it was not:
+ * - `html-only`: the clipboard offers HTML and no plain text, as Figma's
+ *   plain copy does.
+ * - `unsupported`: it offers something no importer reads.
+ * - `invalid-svg`: it holds SVG that is malformed or draws no shape.
+ * - `partial`: content came in without the text, images or symbols the SVG
+ *   also held.
+ */
+export type PasteNoticeKind = "html-only" | "unsupported" | "invalid-svg" | "partial";
+
+/**
+ * Something a paste has to say about what was on the clipboard. Each paste
+ * makes a new notice, so one repeated is still seen as new.
+ */
+export interface PasteNotice {
+  readonly kind: PasteNoticeKind;
+}
+
+/** Content {@link Clipboard.read} found on the system clipboard. */
+export interface ClipboardContent {
+  readonly kind: "content";
+  readonly content: ShiftContent;
+  readonly source: ClipboardSource;
+  /** Whether part of an external document was left out. */
+  readonly skipped: boolean;
+  /** The clipboard text this came from, which tells pasting the same content again from new content. */
+  readonly key: string;
+  /** Where this paste lands, from how often the same content has been pasted before. */
+  readonly offset: { x: number; y: number };
+}
+
+/** What {@link Clipboard.read} found on the system clipboard. */
 export type ClipboardReadResult =
   | { kind: "empty" }
-  | { kind: "content"; content: ShiftContent; source: ClipboardSource }
-  | { kind: "unsupported"; offeredTypes: readonly string[]; reason?: string };
+  | ClipboardContent
+  | {
+      kind: "unsupported";
+      offeredTypes: readonly string[];
+      reason: Exclude<PasteNoticeKind, "partial">;
+    };
+
+/** What an importer needs to know about where its content is going. */
+export interface ImportContext {
+  /** The units per em of the font the content is pasted into. */
+  readonly unitsPerEm: number;
+}
+
+/** What a {@link ClipboardImporter} made of an offer. */
+export type ImportOutcome =
+  | { kind: "content"; content: ShiftContent; skipped: boolean }
+  /** The offer is not something this importer reads. */
+  | { kind: "unsupported" }
+  /** The offer is this importer's format, but cannot be read. */
+  | { kind: "invalid" };
 
 export interface ClipboardWriteMetadata {
   readonly sourceGlyph?: string;
@@ -77,7 +128,7 @@ export interface ClipboardWriteMetadata {
 export interface ClipboardImporter {
   readonly id: ClipboardSource;
   pick(offers: readonly ClipboardOffer[]): ClipboardOffer | null;
-  import(offer: ClipboardOffer): ShiftContent | null | Promise<ShiftContent | null>;
+  import(offer: ClipboardOffer, context: ImportContext): ImportOutcome | Promise<ImportOutcome>;
 }
 
 /**
@@ -88,6 +139,8 @@ export interface ClipboardImporter {
 export interface SystemClipboard {
   writeText(text: string): Promise<void>;
   readText(): Promise<string>;
+  /** The MIME types the clipboard offers, such as `text/plain` and `text/html`; none when it is empty. */
+  availableFormats(): Promise<readonly string[]>;
 }
 
 /** Options controlling where pasted content is placed relative to the original. */
