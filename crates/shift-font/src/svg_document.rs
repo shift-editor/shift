@@ -326,14 +326,14 @@ impl Drawing {
 
 /// What `text`'s entity references expand to, in bytes: each reference in
 /// the document counts the full expansion of its entity, nested entities
-/// included. References inside entity declarations count only through the
-/// entities that hold them, so ordinary namespace entities and `&amp;` cost
-/// what they are.
+/// included, so ordinary namespace entities and `&amp;` cost what they are.
 ///
-/// Fails closed: a declaration this cannot read counts as unbounded, and an
-/// entity declared more than once counts as its largest declaration, so text
-/// that only looks like a declaration (in a comment, say) can inflate the
-/// count but never hide one.
+/// It reads the text as text, not as the XML parser would, and fails closed:
+/// every `<!ENTITY` is a declaration, one this cannot read or whose name is
+/// too long counts as unbounded, an entity declared more than once counts as
+/// its largest declaration, and every reference counts wherever it sits. Text
+/// that only looks like a declaration or a reference, in a comment say, can
+/// inflate the count but never hide one.
 fn entity_expansion(text: &str) -> usize {
     let Some(entities) = EntityTable::declared(text) else {
         return usize::MAX;
@@ -348,17 +348,15 @@ fn entity_expansion(text: &str) -> usize {
     while let Some(offset) = text[rest..].find('&') {
         let start = rest + offset;
         rest = start + 1;
-        if entities.in_declaration(start) {
+        // A declared name is short, so a reference is looked for only that far.
+        let window = &text.as_bytes()[rest..text.len().min(rest + MAX_ENTITY_NAME + 1)];
+        let Some(end) = window.iter().position(|&byte| byte == b';') else {
             continue;
-        }
-        let Some(end) = text[rest..].find(';') else {
-            break;
         };
-        // A name is short; a far `;` belongs to something else.
-        let name = &text[rest..rest + end];
-        if name.len() <= MAX_ENTITY_NAME
-            && let Some(size) = entities.expansion(name, 0, &mut sizes)
-        {
+        let Some(name) = text.get(rest..rest + end) else {
+            continue;
+        };
+        if let Some(size) = entities.expansion(name, 0, &mut sizes) {
             total = total.saturating_add(size);
         }
         if total > MAX_ENTITY_EXPANSION {
@@ -372,8 +370,6 @@ fn entity_expansion(text: &str) -> usize {
 struct EntityTable<'a> {
     /// Every value declared for a name, in document order.
     values: HashMap<&'a str, Vec<&'a str>>,
-    /// Where each declaration starts and ends, in document order.
-    spans: Vec<(usize, usize)>,
 }
 
 impl<'a> EntityTable<'a> {
@@ -381,15 +377,15 @@ impl<'a> EntityTable<'a> {
     fn declared(text: &'a str) -> Option<Self> {
         let mut table = Self {
             values: HashMap::new(),
-            spans: Vec::new(),
         };
         let mut rest = 0;
         while let Some(offset) = text[rest..].find("<!ENTITY") {
             let start = rest + offset;
             let after = start + "<!ENTITY".len();
-            let (name, value, end) = Self::declaration(text, after)?;
-            rest = end;
-            table.spans.push((start, end));
+            // The next search starts inside this one: a declaration that only
+            // looks like one cannot swallow the real ones after it.
+            rest = after;
+            let (name, value, _) = Self::declaration(text, after)?;
             table.values.entry(name).or_default().push(value);
         }
         Some(table)
@@ -403,6 +399,9 @@ impl<'a> EntityTable<'a> {
         let body = body.strip_prefix('%').map_or(body, str::trim_start);
         let name_end = body.find(char::is_whitespace)?;
         let name = &body[..name_end];
+        if name.len() > MAX_ENTITY_NAME {
+            return None;
+        }
         let after_name = text.len() - body.len() + name_end;
 
         let mut value = "";
@@ -423,13 +422,6 @@ impl<'a> EntityTable<'a> {
             }
         }
         None
-    }
-
-    fn in_declaration(&self, position: usize) -> bool {
-        let at = self.spans.partition_point(|&(_, end)| end <= position);
-        self.spans
-            .get(at)
-            .is_some_and(|&(start, _)| start <= position)
     }
 
     /// The bytes `&name;` expands to, the largest of its declarations; `None`
@@ -1360,6 +1352,27 @@ mod tests {
         let svg = format!(
             "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY note \"a > b\"> <!-- <!ENTITY big \"x\"> --> <!ENTITY big \"{big}\"> ]><svg><desc>{}</desc><rect width=\"1\" height=\"1\"/></svg>",
             "&big;".repeat(200),
+        );
+
+        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
+    }
+
+    #[test]
+    fn a_commented_decoy_with_an_open_quote_cannot_hide_references() {
+        let big = "a".repeat(100_000);
+        let svg = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!-- <!ENTITY decoy \" --> <!ENTITY big \"{big}\"> ]><svg><desc>{}</desc><rect width=\"1\" height=\"1\"/></svg>",
+            "&big;".repeat(200),
+        );
+
+        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
+    }
+
+    #[test]
+    fn an_entity_with_a_very_long_name_is_refused() {
+        let name = "n".repeat(300);
+        let svg = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY {name} \"x\"> ]><svg><rect width=\"1\" height=\"1\"/></svg>"
         );
 
         assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
