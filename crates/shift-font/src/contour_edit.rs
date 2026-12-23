@@ -142,10 +142,10 @@ pub enum ContourEditError {
     CornerRefused(#[from] CornerRefusal),
 }
 
-/// Why a corner cannot be rounded in every drawing of its glyph at once.
+/// Why a corner cannot be rounded in the drawings a [`CornerScope`](crate::CornerScope) names.
 ///
-/// Each variant names the drawing that stopped the edit, so no drawing is
-/// ever edited alone.
+/// Each variant names the drawing that stopped the edit, which then changes
+/// none. Only an edited-layer scope can name nothing but the edited drawing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[cfg_attr(feature = "pack", derive(pack::Pack))]
 pub enum CornerRefusal {

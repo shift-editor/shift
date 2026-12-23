@@ -50,7 +50,7 @@ import type {
 } from "../../types/glyph";
 import { followingPlacements } from "../wasm/anchors";
 import { anchors as anchorRules } from "@shift/wasm";
-import type { CornerTarget, PropagatedAnchors, PropagationAnchor } from "@shift/wasm/protocol";
+import type { CornerScope, PropagatedAnchors, PropagationAnchor } from "@shift/wasm/protocol";
 import type { DesignAxisLocation, ExternalAxisLocation } from "../../types/variation";
 import type { WeightedSource } from "../../types/glyphRender";
 import {
@@ -620,9 +620,9 @@ class GlyphLayerWriter {
     pointId: PointId,
     radius: number,
     ids: readonly LayerCornerIds[],
-    verified: readonly CornerTarget[],
+    scope: CornerScope,
   ): void {
-    this.#workspaceIntents.setCornerRadius({ pointId, radius, ids, verified });
+    this.#workspaceIntents.setCornerRadius({ pointId, radius, ids, scope });
   }
 
   toggleSmooth(pointId: PointId): void {
@@ -1010,7 +1010,7 @@ export class GlyphLayer {
    * Begins a reversible edit that mutates this layer's reactive topology directly.
    *
    * @param companions - Other layers the edit's steps change with this one, which it previews,
-   *   cancels and finishes with it: the glyph's other drawings, for a corner radius.
+   *   cancels and finishes with it: the glyph's other drawings, for a corner radius over every drawing.
    */
   beginEdit(companions: readonly GlyphLayer[] = []): GlyphLayerEdit {
     const held = companions.map((layer) => ({ layer, state: layer.#writer.layerState }));
@@ -1510,24 +1510,26 @@ export class GlyphLayer {
   }
 
   /**
-   * Rounds a line–line corner to `radius`, or sharpens it at zero, in this layer and in the
-   * glyph's every other drawing, or in none; the engine clamps the radius to what the corner's
-   * edges allow, and the other drawings follow the radius it keeps here.
+   * Rounds a line–line corner to `radius`, or sharpens it at zero, in the drawings `scope` names:
+   * this layer alone, or this layer and the glyph's every other drawing, or none. The engine
+   * clamps the radius to what the corner's edges allow, and with every drawing the others follow
+   * the radius it keeps here.
    *
    * @param pointId - The corner's point, or either end of its fillet; it keeps its identity.
    * @param radius - The fillet radius in font units.
-   * @param ids - Identities for the three points a sharp corner gains in each drawing of the glyph,
-   *   minted by the caller.
-   * @param verified - The drawings and corner points the gesture checked when it began, which
-   *   the engine reads in place of matching and aligning them again; none checks them as they are.
+   * @param ids - Identities for the three points a sharp corner gains in each drawing the scope
+   *   reaches, minted by the caller.
+   * @param scope - Which drawings change. For every drawing, what the gesture checked when it
+   *   began, which the engine reads in place of matching and aligning them again; none checks them
+   *   as they are.
    */
   setCornerRadius(
     pointId: PointId,
     radius: number,
     ids: readonly LayerCornerIds[],
-    verified: readonly CornerTarget[],
+    scope: CornerScope,
   ): void {
-    this.#writer.setCornerRadius(pointId, radius, ids, verified);
+    this.#writer.setCornerRadius(pointId, radius, ids, scope);
   }
 
   /**

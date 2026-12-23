@@ -57,8 +57,23 @@ plus two controls), which matters for interpolation across masters.
    Measured on a 2000-point contour, one `set_corner_radius` frame takes 0.06 ms
    on average (0.17 ms at worst) in release and 0.3 ms (1 ms) in debug, far under
    the 4 ms budget, so the per-preview contour clone and second recognition pass stay.
-3. Multi-master: the corner rounds in every drawing of its glyph atomically, or
-   the edit is refused; topology never changes in only one drawing. As built:
+3. Multi-master: a plain drag rounds the edited layer only, as every other point edit
+   does (`AddPoints`, `RemovePoints` and `MovePoints` each edit one layer); Alt held at
+   pointer-down rounds every drawing of the glyph atomically, or the edit falls back to
+   the edited layer. As built:
+   - **Scope.** The scope is explicit in the intent (`CornerScope`, on `SetCornerRadius`) and
+     enforced in Rust. Designers get full control of their outlines, so the earlier rule that
+     topology never changes in only one drawing is gone: a plain drag reads, opens, checks and
+     changes no other drawing, in a preview or at the commit, and masters may stop matching as a
+     result. That is allowed, and the existing `IncompatibleMaster` outline check already
+     reports it. Rounding the same corner in the other master the same way makes them match
+     again, so no repair mode is needed. Alt is sampled once, at pointer-down; pressing or
+     releasing it mid-drag changes nothing. If Alt is held but the drawings do not all qualify
+     (any refusal below), the drag rounds the edited layer only, and the scope never switches
+     mid-gesture. The dot shows whenever the edited layer's own corner can be rounded, whatever
+     the other drawings look like. An every-drawing commit rechecks the live font and refuses
+     when the drawings stopped lining up; it never shrinks to one layer. Everything below
+     describes the every-drawing scope.
    - **Targets.** Every layer from `Glyph::located_layers`, so brace and
      intermediate drawings and glyph-axis drawings take part with the masters.
      Each must match the edited layer completely (`GlyphLayer::match_with`, whose
@@ -68,8 +83,9 @@ plus two controls), which matters for interpolation across masters.
      another reading of the points would fit much better, which refuses even when
      the masters would still interpolate), recognise the corner, and have room to
      round. They must agree on sharp or rounded and on which way the contour turns.
-     Anything else refuses and the dot is hidden (`Font::corner_targets`, read in the
-     window through `EngineReads::corner_targets`). Nothing realigns silently.
+     Anything else refuses the every-drawing scope (`Font::corner_targets`, read in the
+     window through `EngineReads::corner_targets` when an Alt drag begins). Nothing realigns
+     silently.
    - **Radius.** The gesture's request is the edited layer's. The other layers follow
      its _accepted_ radius, so dragging past its limit changes nothing anywhere. From
      a sharp corner (original radius zero, never a ratio denominator) every layer
@@ -83,16 +99,19 @@ plus two controls), which matters for interpolation across masters.
      new fillet that cannot be held in some layer is refused, and so is any result that
      does not read back as planned; the gesture then keeps its last accepted frame.
    - **One intent.** `SetCornerRadius` is a font-level intent with the edited layer, its
-     point, the radius, and one `CornerIds` set per layer, minted once per gesture. It
-     loads every drawing of the glyph, edits copies of those drawings, and replaces them
+     point, the radius, the scope, and one `CornerIds` set per layer the scope reaches, minted
+     once per gesture. An edited-layer scope loads and edits that layer alone. An every-drawing
+     scope loads every drawing of the glyph, edits copies of those drawings, and replaces them
      only when every layer succeeded, so one transaction gives one undo entry and a
      failure leaves every layer untouched.
-   - **Preview.** `GlyphLayerEdit` opens the other drawings as companions: their bases
-     restore, preview, cancel and finish together with the edited layer's, and a gesture
-     that ends at its starting radius in every layer records nothing.
-   - **Verdict.** The gesture checks that the drawings match and line up once, when it
-     begins (`Font::corner_targets`, read for the dot), and each frame's intent carries
-     that verdict (`SetCornerRadius::verified`), so a frame only reads the corner in each
+   - **Preview.** In the every-drawing scope `GlyphLayerEdit` opens the other drawings as
+     companions: their bases restore, preview, cancel and finish together with the edited
+     layer's, and a gesture that ends at its starting radius in every layer records nothing. A
+     plain drag opens no companion, so an edit from elsewhere to another master leaves it
+     running.
+   - **Verdict.** An Alt drag checks that the drawings match and line up once, when it
+     begins (`Font::corner_targets`), and each frame's intent carries that verdict
+     (`CornerScope::EveryDrawing { verified }`), so a frame only reads the corner in each
      drawing. A verdict that no longer names exactly the glyph's drawings is ignored and
      they are checked again. The commit carries none: it checks the drawings as the font
      has them then, and refuses if they stopped lining up; shift-font's tests pin that
@@ -107,8 +126,10 @@ plus two controls), which matters for interpolation across masters.
      If replaying any other edit on a changed base throws, `GlyphLayerState` shows what it
      showed before and keeps the base it had, so a cancel never restores the refused state.
    - **Loading.** `Font::corner_targets` and `counterparts` read the engine without loading
-     the glyph, so the dot's computed stays pure; the editor loads the edited glyph into
-     the engine in an effect (`editor.loadEdited`).
+     the glyph, so they never run in a computed: the dot reads nothing from the engine, and
+     an Alt drag loads the glyph itself (`preloadLaidOut`) in its pointer-down handler before
+     it reads the targets. The editor also loads the edited glyph in an effect
+     (`editor.loadEdited`) for the readers that need it.
    - **Staging.** Each frame copies only the target layers, edits the copies, and swaps
      them in together (`Font::replace_layers`) only when every one came out as planned,
      rather than editing a copy of the whole font. Their identities move in the index by
@@ -116,18 +137,18 @@ plus two controls), which matters for interpolation across masters.
    - **Cost.** Measured through the whole gesture frame (pointer move to every layer
      shown, release wasm engine, vitest) on glyphs with ~2000-point contours, 180 frames
      after warm-up, `round-corners-frame-time.test.ts` (`SHIFT_BENCH_CORNER_DRAG=1`), frames
-     back to back, median and worst: before, one master 2.2 ms (3.1–4.0 worst), two masters
-     4.4 ms (5.4–6.0), four masters 8.7 ms (9.9–10.2); now one master 1.4 ms (2.7), two
-     masters 2.4 ms (3.7–4.0), four masters 4.6–4.7 ms (5.7–6.6). The four-master worst
-     exceeds the budget of 4 ms. Rust now takes 0.09, 0.17 and 0.35 ms of the one-, two- and
-     four-master frames (shift-font, release, `corner_drag_frame_time_on_glyphs_of_several_masters`).
-     The rest, about 0.9 ms for each drawing, is in the engine call outside the corner edit,
-     which sends each changed contour to the window whole (2000 points as objects); that is
-     the likely cost, not profiled further, and sending the changed points alone is the next
-     step.
-   - **Follow-up.** Repairing a mixed state (rounding the sharp masters of a glyph rounded
-     in only one) is out of scope. Such a glyph no longer matches structurally, so it
-     shows no dot until the masters are made compatible by hand.
+     back to back, median and worst. Plain drags, which edit one layer: one master 1.4 ms (7.6,
+     one outlier; 2.3 with a frame per turn), two masters 1.4 ms (2.5), four masters 1.4 ms
+     (2.6). Alt drags, which edit every layer: two masters 2.4 ms (3.7), four masters 4.7 ms
+     (6.3). Before the scope existed every drag paid the Alt cost: one master 2.2 ms, two
+     masters 4.4 ms, four masters 8.7 ms, and the ADR's first optimisation brought those to 1.4,
+     2.4 and 4.6–4.7 ms. Only the four-master Alt frame exceeds the 4 ms budget, so the budget
+     question now concerns Alt drags alone. Rust takes 0.09, 0.17 and 0.35 ms of the one-,
+     two- and four-master frames (shift-font, release,
+     `corner_drag_frame_time_on_glyphs_of_several_masters`). The rest, about 0.9 ms for each
+     drawing, is in the engine call outside the corner edit, which sends each changed contour
+     to the window whole (2000 points as objects); that whole-contour transport is the likely
+     cause, not profiled. **Follow-up:** profile it and send the changed points alone.
 
 Curve–line and curve–curve corners are deferred: their trimmed curves cannot be
 recovered uniquely from the rounded outline.

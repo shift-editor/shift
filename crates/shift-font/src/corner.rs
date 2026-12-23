@@ -578,7 +578,7 @@ impl GlyphLayer {
 }
 
 mod glyph;
-pub use glyph::{CornerTarget, LayerCornerIds};
+pub use glyph::{CornerScope, CornerTarget, LayerCornerIds};
 
 #[cfg(test)]
 mod glyph_tests;

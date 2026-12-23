@@ -1,6 +1,6 @@
 import { mintPointId, type LayerCornerIds, type PointId } from "@shift/types";
 import type { Point2D } from "@shift/geo";
-import type { CornerGeometry, CornerTarget } from "@shift/wasm/protocol";
+import type { CornerGeometry, CornerScope } from "@shift/wasm/protocol";
 import type { ToolContext } from "../../core/Behavior";
 import type {
   ClickEvent,
@@ -9,6 +9,7 @@ import type {
   DragStartEvent,
 } from "../../core/GestureDetector";
 import type { GlyphLayerEdit } from "../../../model/GlyphLayerEdit";
+import type { CornerWidgetTarget } from "../../../../types/cornerWidget";
 import { acceptedRadius, requestedRadius, type CornerWidgetProps } from "../CornerWidget";
 import type { Select } from "../Select";
 import type { SelectBehavior, SelectState } from "../types";
@@ -23,13 +24,15 @@ interface RadiusSession {
   readonly widget: CornerWidgetProps;
   readonly node: GlyphNode;
   readonly pointId: PointId;
-  /** The points rounding adds in each drawing of the glyph, minted once for the whole gesture. */
+  /** The drawings the gesture rounds, each with the corner's point in it; the edited layer first. */
+  readonly targets: readonly CornerWidgetTarget[];
+  /** The points rounding adds in each of the targets, minted once for the whole gesture. */
   readonly ids: readonly LayerCornerIds[];
+  /** Which drawings shift-font changes, fixed when the pointer went down. */
+  readonly scope: CornerScope;
   readonly corner: CornerGeometry;
   readonly pressed: Point2D;
-  /** Each drawing and its corner's point, which shift-font checked match and line up when the gesture began. */
-  readonly verified: readonly CornerTarget[];
-  /** Each drawing's radius as the gesture began, in the order of the widget's targets. */
+  /** Each target's radius as the gesture began. */
   readonly originals: readonly (number | null)[];
   /** The radius shift-font kept for the latest accepted request. */
   radius: number;
@@ -43,9 +46,12 @@ interface RadiusSession {
  * the dot never starts one of them. The radius follows the pointer's motion
  * along the corner's bisector from where it went down, so the dot does not jump.
  * Each frame replaces one request on a {@link GlyphLayerEdit}, which shift-font
- * applies to every drawing of the glyph or none; a refused frame leaves the last
- * accepted one showing. Finishing is one undo entry, a gesture that ends with every
- * drawing at its starting radius leaves none, and a cancel restores every base.
+ * applies to the edited layer alone, like any other point edit. With Alt held when the pointer
+ * went down it applies to every drawing of the glyph or none, when they all match, line up and
+ * agree on the corner, and to the edited layer alone when they do not. That scope is fixed at
+ * pointer-down: pressing or releasing Alt mid-drag changes nothing. A refused frame leaves the
+ * last accepted one showing. Finishing is one undo entry, a gesture that ends with every
+ * layer it edits at its starting radius leaves none, and a cancel restores every base.
  */
 export class CornerRadiusDrag implements SelectBehavior {
   #session: RadiusSession | null = null;
@@ -108,7 +114,7 @@ export class CornerRadiusDrag implements SelectBehavior {
       session.pointId,
       requested,
       session.ids,
-      session.verified,
+      session.scope,
     );
     if (!accepted) return true;
 
@@ -153,30 +159,76 @@ export class CornerRadiusDrag implements SelectBehavior {
     widget: CornerWidgetProps,
     event: DragStartEvent,
   ): void {
-    const { targets } = widget;
-    const edit = widget.layer.beginEdit(targets.slice(1).map((target) => target.layer));
+    const targets = event.altKey ? this.#everyDrawing(ctx, widget) : null;
+    const edited: CornerWidgetTarget = {
+      layer: widget.layer,
+      pointId: widget.pointId,
+      contourId: widget.contourId,
+    };
+    const rounded = targets ?? [edited];
+    const edit = widget.layer.beginEdit(rounded.slice(1).map((target) => target.layer));
     this.#done = ctx.onCancel(() => edit.cancel());
     this.#session = {
       edit,
       widget,
       node: widget.node,
       pointId: widget.pointId,
-      ids: targets.map((target) => ({
+      targets: rounded,
+      ids: rounded.map((target) => ({
         layerId: target.layer.id,
         ids: { controlIn: mintPointId(), controlOut: mintPointId(), end: mintPointId() },
       })),
+      scope: targets
+        ? {
+            kind: "everyDrawing",
+            verified: targets.map((target) => ({
+              layerId: target.layer.id,
+              pointId: target.pointId,
+            })),
+          }
+        : { kind: "editedLayer" },
       corner: widget.corner,
       pressed: ctx.editor.toLocal(widget.node, event.origin.scene),
-      verified: targets.map((target) => ({ layerId: target.layer.id, pointId: target.pointId })),
-      originals: targets.map(acceptedRadius),
+      originals: rounded.map(acceptedRadius),
       radius: widget.corner.radius,
     };
-    ctx.setState({ type: "rounding", offset: widget.offset, targets });
+    ctx.setState({ type: "rounding", offset: widget.offset });
+  }
+
+  /**
+   * The glyph's drawings the corner rounds in together, the edited layer's first, or null when
+   * shift-font refuses the corner in one of them or the editor lacks one.
+   *
+   * @remarks
+   * A method of the gesture, not a computed, so it loads the glyph into the engine itself.
+   */
+  #everyDrawing(
+    ctx: ToolContext<SelectState, Select>,
+    widget: CornerWidgetProps,
+  ): readonly CornerWidgetTarget[] | null {
+    const { editor } = ctx;
+    const glyphId = editor.font.glyphIdForLayer(widget.layer.id);
+    const glyph = glyphId ? editor.glyphForId(glyphId) : null;
+    if (!glyphId || !glyph) return null;
+
+    editor.font.preloadLaidOut([glyphId]);
+    const read = editor.font.cornerTargets(widget.layer.id, widget.pointId);
+    if (!read) return null;
+
+    const targets: CornerWidgetTarget[] = [];
+    for (const target of read) {
+      const drawing = glyph.layerForId(target.layerId);
+      const contourId = drawing?.contourIdOfPoint(target.pointId) ?? null;
+      if (!drawing || !contourId) return null;
+
+      targets.push({ layer: drawing, pointId: target.pointId, contourId });
+    }
+    return targets;
   }
 
   /** The radius the previewed layer holds for the corner, which shift-font clamped, or null when it no longer reads as a corner. */
   #keptRadius(session: RadiusSession): number | null {
-    const [active] = session.widget.targets;
+    const [active] = session.targets;
     return active ? acceptedRadius(active) : null;
   }
 
@@ -188,9 +240,9 @@ export class CornerRadiusDrag implements SelectBehavior {
     ctx.setState({ type: "ready" });
   }
 
-  /** Whether every drawing ended at the radius it began with. */
+  /** Whether every layer the gesture rounds ended at the radius it began with. */
   #unchanged(session: RadiusSession): boolean {
-    return session.widget.targets.every((target, index) => {
+    return session.targets.every((target, index) => {
       const original = session.originals[index] ?? null;
       const final = acceptedRadius(target);
       if (original === null || final === null) return false;
@@ -199,7 +251,7 @@ export class CornerRadiusDrag implements SelectBehavior {
     });
   }
 
-  /** Commits the gesture, unless it ended where it began in every drawing. */
+  /** Commits the gesture, unless it ended where it began in every layer it rounds. */
   #settle(session: RadiusSession): void {
     if (this.#unchanged(session)) {
       session.edit.cancel();

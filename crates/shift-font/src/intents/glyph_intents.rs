@@ -2,7 +2,7 @@
 //! batch actions.
 
 use super::*;
-use crate::corner::{CornerTarget, LayerCornerIds};
+use crate::corner::{CornerScope, LayerCornerIds};
 use crate::linked_metrics::{MetricsKeyError, MetricsKeyEvaluator};
 
 /// One glyph to copy, with the identity its copy takes.
@@ -279,12 +279,12 @@ impl Font {
     }
 }
 
-/// Rounds or sharpens a line–line corner in every drawing of its glyph, or in
-/// none: see [`Font::set_corner_radius`] for the radius each drawing takes.
+/// Rounds or sharpens a line–line corner in the drawings its [`CornerScope`]
+/// names: see [`Font::set_corner_radius`] for the radius each drawing takes.
 ///
-/// `radius` is the edited drawing's, and zero restores the sharp corner
-/// everywhere. The caller mints `ids` once per gesture, one set for each
-/// drawing, so a gesture can replay this against the same base every frame and
+/// `radius` is the edited drawing's, and zero restores the sharp corner. The
+/// caller mints `ids` once per gesture, one set for each drawing the scope
+/// reaches, so a gesture can replay this against the same base every frame and
 /// commit it.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "pack", derive(pack::Pack))]
@@ -294,18 +294,18 @@ pub struct SetCornerRadius {
     /// The corner's point in that drawing, or either end of its fillet.
     pub point_id: PointId,
     pub radius: f64,
-    /// The points rounding adds, for each drawing of the glyph.
+    /// The points rounding adds, for each drawing the scope reaches.
     pub ids: Vec<LayerCornerIds>,
-    /// What [`Font::corner_targets`] found when the gesture began, so each
-    /// frame reads the drawings it checked then rather than matching and
-    /// aligning them again. Empty checks every drawing as it is now, as the
-    /// commit does; so does a verdict that no longer names the glyph's drawings.
-    pub verified: Vec<CornerTarget>,
+    /// Which drawings change; fixed when the gesture begins.
+    pub scope: CornerScope,
 }
 
 impl FontLevelIntent for SetCornerRadius {
     fn required_layer_ids(&self, font: &Font) -> Vec<LayerId> {
-        font.corner_layer_ids(self.layer_id)
+        match self.scope {
+            CornerScope::EditedLayer => vec![self.layer_id],
+            CornerScope::EveryDrawing { .. } => font.corner_layer_ids(self.layer_id),
+        }
     }
 
     fn apply(&self, font: &mut Font) -> CoreResult<(Vec<LayerId>, Vec<GlyphId>)> {
@@ -315,7 +315,7 @@ impl FontLevelIntent for SetCornerRadius {
             &self.point_id,
             self.radius,
             &self.ids,
-            &self.verified,
+            &self.scope,
         )?;
         Ok((layer_ids, vec![glyph_id]))
     }

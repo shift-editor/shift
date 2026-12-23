@@ -98,20 +98,28 @@ impl Drawings {
     }
 
     fn round_from(&mut self, master: usize, radius: f64, tag: &str) -> CoreResult<()> {
-        let intent = self.rounding(master, radius, tag, Vec::new());
+        let intent = self.rounding(master, radius, tag, every_drawing(Vec::new()));
+        self.font
+            .apply_intents(&FontIntentSet::from(intent))
+            .map(drop)
+    }
+
+    /// Asks for `radius` at the corner at index 1 of master `master`, in that drawing alone.
+    fn round_edited(&mut self, master: usize, radius: f64, tag: &str) -> CoreResult<()> {
+        let intent = self.rounding(master, radius, tag, CornerScope::EditedLayer);
         self.font
             .apply_intents(&FontIntentSet::from(intent))
             .map(drop)
     }
 
     /// The intent asking for `radius` at the corner at index 1 of master `master`, minting
-    /// ids for every drawing of the glyph tagged `tag`, and trusting `verified`.
+    /// ids for every drawing of the glyph tagged `tag`, in the drawings `scope` names.
     fn rounding(
         &self,
         master: usize,
         radius: f64,
         tag: &str,
-        verified: Vec<CornerTarget>,
+        scope: CornerScope,
     ) -> SetCornerRadius {
         let glyph = self.font.glyph(self.glyph_id).unwrap();
         let ids = glyph
@@ -131,7 +139,7 @@ impl Drawings {
             point_id: id(&format!("{}1", PREFIXES[master])),
             radius,
             ids,
-            verified,
+            scope,
         }
     }
 
@@ -225,6 +233,11 @@ fn assert_radii(actual: &[f64], expected: &[f64]) {
             "radii {actual:?} are not {expected:?}"
         );
     }
+}
+
+/// The scope of a gesture that rounds every drawing and trusts `verified`.
+fn every_drawing(verified: Vec<CornerTarget>) -> CornerScope {
+    CornerScope::EveryDrawing { verified }
 }
 
 fn refusal_of(result: CoreResult<()>) -> CornerRefusal {
@@ -413,13 +426,16 @@ fn a_verdict_from_the_gestures_start_gives_the_result_of_checking_every_frame() 
             0,
             10.0,
             "frame",
-            Vec::new(),
+            every_drawing(Vec::new()),
         )))
         .unwrap();
     trusting
-        .apply_intents(&FontIntentSet::from(
-            drawings.rounding(0, 10.0, "frame", verified),
-        ))
+        .apply_intents(&FontIntentSet::from(drawings.rounding(
+            0,
+            10.0,
+            "frame",
+            every_drawing(verified),
+        )))
         .unwrap();
 
     assert_eq!(trusting, checked);
@@ -436,7 +452,7 @@ fn the_commit_checks_the_masters_again_where_a_frame_trusted_the_start() {
     let moved = drawings.font.clone();
 
     // A frame reads the drawings the gesture checked, which it takes as they were.
-    let frame = drawings.rounding(0, 10.0, "frame", verified);
+    let frame = drawings.rounding(0, 10.0, "frame", every_drawing(verified));
     let mut previewed = drawings.font.clone();
     previewed
         .apply_intents(&FontIntentSet::from(frame))
@@ -462,7 +478,7 @@ fn a_verdict_that_names_fewer_drawings_than_the_glyph_has_is_not_trusted() {
     drawings.add_intermediate("c", &five);
     let original = drawings.font.clone();
 
-    let frame = drawings.rounding(0, 10.0, "frame", verified);
+    let frame = drawings.rounding(0, 10.0, "frame", every_drawing(verified));
     let result = drawings
         .font
         .apply_intents(&FontIntentSet::from(frame))
@@ -481,7 +497,7 @@ fn a_verdict_from_before_a_drawing_was_added_still_rounds_that_drawing() {
     let verified = drawings.verdict(0);
     let brace = drawings.add_intermediate("c", &scaled(1.5));
 
-    let frame = drawings.rounding(0, 10.0, "frame", verified);
+    let frame = drawings.rounding(0, 10.0, "frame", every_drawing(verified));
     drawings
         .font
         .apply_intents(&FontIntentSet::from(frame))
@@ -553,7 +569,7 @@ fn a_master_that_failed_midway_leaves_every_layer_untouched() {
             point_id: id("a1"),
             radius: 10.0,
             ids,
-            verified: Vec::new(),
+            scope: every_drawing(Vec::new()),
         }));
 
     assert!(matches!(result, Err(CoreError::DuplicatePointId(_))));
@@ -572,7 +588,7 @@ fn a_drawing_without_minted_points_refuses_every_layer_untouched() {
             point_id: id("a1"),
             radius: 10.0,
             ids: Vec::new(),
-            verified: Vec::new(),
+            scope: every_drawing(Vec::new()),
         }));
 
     assert!(matches!(
@@ -607,6 +623,125 @@ fn a_sharp_corner_with_no_room_in_one_master_refuses() {
 
     assert!(matches!(refusal, CornerRefusal::NoRoom { .. }));
     assert_eq!(drawings.font, original);
+}
+
+#[test]
+fn an_edited_layer_scope_rounds_that_drawing_and_leaves_every_other_byte_for_byte() {
+    let mut drawings = two_masters();
+    let brace = drawings.add_intermediate("c", &scaled(1.5));
+    let before = drawings.font.clone();
+
+    drawings.round_edited(0, 10.0, "alone").unwrap();
+
+    assert_radii(&drawings.radii()[..1], &[10.0]);
+    assert_eq!(drawings.point_counts(), [7, 4]);
+    for layer in [drawings.layers[1], brace] {
+        assert_eq!(
+            drawings.font.layer(layer).unwrap(),
+            before.layer(layer).unwrap()
+        );
+    }
+}
+
+#[test]
+fn an_edited_layer_scope_rounds_where_the_other_drawings_do_not_match() {
+    let mut five = scaled(2.0);
+    five.push((0.0, 100.0));
+    let reversed = [(0.0, 0.0), (0.0, 100.0), (100.0, 100.0), (100.0, 0.0)];
+    let mut drawings = Drawings::new(&[&SQUARE, &five, &reversed]);
+    drawings.round_alone(1, 20.0);
+    let before = drawings.font.clone();
+
+    drawings.round_edited(0, 10.0, "alone").unwrap();
+
+    assert_radii(&drawings.radii()[..1], &[10.0]);
+    for layer in &drawings.layers[1..] {
+        assert_eq!(
+            drawings.font.layer(*layer).unwrap(),
+            before.layer(*layer).unwrap()
+        );
+    }
+}
+
+#[test]
+fn an_edited_layer_scope_sharpens_and_clamps_in_the_edited_drawing_alone() {
+    let mut drawings = two_masters();
+    drawings.round_edited(0, 10_000.0, "far").unwrap();
+    let limit = drawings
+        .corner(drawings.layers[0], 0)
+        .geometry()
+        .unwrap()
+        .radius;
+    assert!(limit > 0.0 && limit < 100.0);
+    let other = drawings.font.layer(drawings.layers[1]).unwrap().clone();
+
+    drawings.round_edited(0, 0.0, "sharpen").unwrap();
+
+    assert_radii(&drawings.radii()[..1], &[0.0]);
+    assert_eq!(drawings.point_counts(), [4, 4]);
+    assert_eq!(drawings.font.layer(drawings.layers[1]).unwrap(), &other);
+}
+
+#[test]
+fn an_edited_layer_scope_reads_only_the_layer_it_loads() {
+    let drawings = two_masters();
+    let intent = drawings.rounding(0, 10.0, "alone", CornerScope::EditedLayer);
+    let every = drawings.rounding(0, 10.0, "all", every_drawing(Vec::new()));
+
+    let loaded = |intent: SetCornerRadius| {
+        FontIntentSet::from(intent)
+            .required_layer_ids(&drawings.font)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(loaded(intent), vec![drawings.layers[0]]);
+    assert_eq!(loaded(every).len(), 2);
+}
+
+#[test]
+fn an_edited_layer_scope_still_refuses_its_own_drawing_untouched() {
+    let tiny = scaled(0.00001);
+    let mut drawings = Drawings::new(&[&tiny, &SQUARE]);
+    let original = drawings.font.clone();
+
+    let refusal = refusal_of(drawings.round_edited(0, 10.0, "alone"));
+
+    assert_eq!(
+        refusal,
+        CornerRefusal::NoRoom {
+            layer: drawings.layers[0]
+        }
+    );
+    assert_eq!(drawings.font, original);
+}
+
+#[test]
+fn rounding_the_same_corner_in_the_other_master_makes_the_masters_match_again() {
+    let mut drawings = two_masters();
+    drawings.round_edited(0, 10.0, "first").unwrap();
+    assert!(matches!(
+        refusal_of(drawings.round(20.0, "every")),
+        CornerRefusal::Unmatched { .. }
+    ));
+
+    drawings.round_edited(1, 20.0, "second").unwrap();
+
+    assert_eq!(drawings.point_counts(), [7, 7]);
+    drawings.round(5.0, "every").unwrap();
+    assert_radii(&drawings.radii(), &[5.0, 10.0]);
+}
+
+#[test]
+fn an_every_drawing_commit_refuses_when_one_layer_edits_stopped_the_drawings_lining_up() {
+    let mut drawings = two_masters();
+    drawings.round_edited(1, 20.0, "elsewhere").unwrap();
+    let after_the_other_edit = drawings.font.clone();
+
+    let refusal = refusal_of(drawings.round_from(0, 10.0, "commit"));
+
+    assert!(matches!(refusal, CornerRefusal::Unmatched { .. }));
+    assert_eq!(drawings.font, after_the_other_edit);
+    assert_eq!(drawings.point_counts(), [4, 7]);
 }
 
 #[test]
@@ -745,7 +880,7 @@ fn corner_drag_frame_time_on_glyphs_of_several_masters() {
                         point_id: id("a1"),
                         radius: 0.1 * (frame % 50 + 1) as f64,
                         ids: ids.clone(),
-                        verified: verified.clone(),
+                        scope: every_drawing(verified.clone()),
                     };
                     let mut font = drawings.font.clone();
                     let before = std::time::Instant::now();

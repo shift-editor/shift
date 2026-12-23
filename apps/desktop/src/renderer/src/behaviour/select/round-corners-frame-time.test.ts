@@ -9,8 +9,9 @@ import { startEditorWith, WEIGHT } from "@/testing/fontFixture";
 
 /**
  * How long one frame of dragging a corner's dot takes when the glyph has ~2000-point contours
- * in 1, 2 and 4 masters: the pointer move, the engine rounding the corner in every drawing, and
- * every drawing shown. A timing report for ADR 0002, run by hand with release wasm:
+ * in 1, 2 and 4 masters: the pointer move, the engine rounding the corner, and the drawings shown.
+ * A plain drag rounds the edited master alone; an Alt drag rounds every master at once, and is
+ * measured on 2 and 4. A timing report for ADR 0002, run by hand with release wasm:
  * `SHIFT_BENCH_CORNER_DRAG=1 pnpm vitest run round-corners-frame-time` from `apps/desktop`.
  * Skipped otherwise, because timings vary by machine.
  */
@@ -31,15 +32,25 @@ function sourcesOf(names: readonly string[]): Record<string, { wght: number }> {
   return Object.fromEntries(Object.entries(LOCATIONS).filter(([name]) => names.includes(name)));
 }
 
+/** Which drawings a drag rounds: the edited master alone, or with Alt held at pointer-down, every master. */
+type Scope = "plain" | "alt";
+
 interface MasterCase {
   readonly masters: number;
   readonly names: readonly string[];
+  readonly scope: Scope;
 }
 
+const ONE = { masters: 1, names: ["Regular"] };
+const TWO = { masters: 2, names: ["Regular", "Bold"] };
+const FOUR = { masters: 4, names: ["Regular", "Light", "Bold", "Black"] };
+
 const CASES: readonly MasterCase[] = [
-  { masters: 1, names: ["Regular"] },
-  { masters: 2, names: ["Regular", "Bold"] },
-  { masters: 4, names: ["Regular", "Light", "Bold", "Black"] },
+  { ...ONE, scope: "plain" },
+  { ...TWO, scope: "plain" },
+  { ...FOUR, scope: "plain" },
+  { ...TWO, scope: "alt" },
+  { ...FOUR, scope: "alt" },
 ];
 
 /**
@@ -93,7 +104,11 @@ interface Frame {
 type Pacing = "back to back" | "one per turn";
 
 /** The frames after warm-up as one report line. */
-function summarise(masters: number, pacing: Pacing, frames: readonly Frame[]): string {
+function summarise(
+  { masters, scope }: MasterCase,
+  pacing: Pacing,
+  frames: readonly Frame[],
+): string {
   const measured = frames.slice(WARM_UP_FRAMES);
   const times = measured.map((frame) => frame.took);
   const typical = median(times);
@@ -103,7 +118,7 @@ function summarise(masters: number, pacing: Pacing, frames: readonly Frame[]): s
     (frame) => frame.took <= 2 * typical && frame.collected,
   ).length;
   return [
-    `${masters} master${masters === 1 ? " " : "s"}, ${pacing}:`,
+    `${scope} drag, ${masters} master${masters === 1 ? " " : "s"}, ${pacing}:`,
     `frame median ${typical.toFixed(2)} ms, worst ${Math.max(...times).toFixed(2)} ms,`,
     `worst of the first ${WARM_UP_FRAMES} ${Math.max(...frames.slice(0, WARM_UP_FRAMES).map((frame) => frame.took)).toFixed(2)} ms;`,
     `engine preview median ${median(measured.map((frame) => frame.engine)).toFixed(2)} ms,`,
@@ -114,7 +129,7 @@ function summarise(masters: number, pacing: Pacing, frames: readonly Frame[]): s
 }
 
 /** Drags the corner's dot along `path` in a fresh editor on `names`' masters, and returns every frame. */
-async function dragFrames(names: readonly string[], pacing: Pacing): Promise<Frame[]> {
+async function dragFrames({ names, scope }: MasterCase, pacing: Pacing): Promise<Frame[]> {
   const editor = await startEditorWith({ axes: [WEIGHT], sources: sourcesOf(names) });
   try {
     editor.selectTool("select");
@@ -133,15 +148,16 @@ async function dragFrames(names: readonly string[], pacing: Pacing): Promise<Fra
     if (!widget) throw new Error(`no corner widget with ${names.length} masters`);
 
     const path = dragPath(widget.position);
-    editor.pressAt(widget.position);
-    editor.moveHeldTo(path[0]!);
+    const modifiers = { altKey: scope === "alt" };
+    editor.pressAt(widget.position, modifiers);
+    editor.moveHeldTo(path[0]!, modifiers);
     performance.clearMeasures("engine.preview");
 
     const frames: Frame[] = [];
     for (const to of path) {
       const heapBefore = getHeapStatistics().used_heap_size;
       const start = performance.now();
-      editor.moveHeldTo(to);
+      editor.moveHeldTo(to, modifiers);
       const took = performance.now() - start;
       const heapAfter = getHeapStatistics().used_heap_size;
       const engine =
@@ -152,7 +168,7 @@ async function dragFrames(names: readonly string[], pacing: Pacing): Promise<Fra
     }
 
     const shown = editor.cornerWidget();
-    await editor.releaseAt(path.at(-1)!);
+    await editor.releaseAt(path.at(-1)!, modifiers);
     expect(shown?.radius).toBeGreaterThan(0);
     return frames;
   } finally {
@@ -161,11 +177,11 @@ async function dragFrames(names: readonly string[], pacing: Pacing): Promise<Fra
 }
 
 describe.skipIf(!ENABLED)("a frame of dragging a corner's dot on 2000-point contours", () => {
-  it("reports the frame time for 1, 2 and 4 masters", async () => {
+  it("reports the frame time of plain drags on 1, 2 and 4 masters and Alt drags on 2 and 4", async () => {
     const rows: string[] = [];
     for (const pacing of ["one per turn", "back to back"] as const) {
-      for (const { masters, names } of CASES) {
-        rows.push(summarise(masters, pacing, await dragFrames(names, pacing)));
+      for (const drag of CASES) {
+        rows.push(summarise(drag, pacing, await dragFrames(drag, pacing)));
       }
     }
 

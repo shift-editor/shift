@@ -33,7 +33,7 @@ import {
 } from "@shift/editor";
 import { featureReadMessage } from "@shift/editor/text";
 import { externalAxisLocationFromRecord } from "@shift/editor/variation";
-import { effect } from "@shift/editor/signals";
+import { batch, effect } from "@shift/editor/signals";
 import type { AlignmentType, DistributeType } from "@shift/editor/transform";
 import {
   kerningValueEdit,
@@ -127,6 +127,7 @@ import type {
   AxisFixture,
   AxisLocation,
   CanvasFrame,
+  ColdCornerDot,
   CornerWidgetRead,
   DrawnGlyph,
   DrawnOutlineIds,
@@ -967,6 +968,26 @@ export class TestEditor extends Editor implements EditorTestSurface {
     await this.font.loadGlyph(glyphId);
     if (!this.#tabs.openGlyph(glyphId).node) throw new Error(`openGlyph could not open ${name}`);
     await this.settle();
+  }
+
+  async openGlyphReadingCornerDot(name: string, pointIndex: number): Promise<ColdCornerDot> {
+    const glyphId = this.#glyphNamed(name);
+    await this.font.loadGlyph(glyphId);
+    const glyph = this.glyphForId(glyphId);
+    const layer = glyph?.layerForSource(this.font.defaultSource.id);
+    const point = layer?.geometryCell.peek().contours[0]?.points[pointIndex];
+    if (!layer || !point)
+      throw new Error(`${name} has no point ${pointIndex} in its first contour`);
+
+    // The scene shows the glyph and selects the point in one turn, so the dot's computed runs
+    // before the effect that loads the glyph into the engine.
+    const read = batch(() => {
+      if (!this.#tabs.openGlyph(glyphId).node) throw new Error(`could not open ${name}`);
+      this.select([point.id]);
+      return { dot: this.cornerWidget() };
+    });
+    await this.settle();
+    return { ...read, settled: this.cornerWidget() };
   }
 
   setGlyphIdentity(name: string, newName: string, unicodes: readonly number[]): void {

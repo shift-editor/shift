@@ -33,8 +33,6 @@ export interface CornerWidgetProps {
   readonly node: GlyphNode;
   readonly pointId: PointId;
   readonly contourId: ContourId;
-  /** The drawings the edit reaches, each with the corner's point in it; the selected corner's layer first. */
-  readonly targets: readonly CornerWidgetTarget[];
   readonly corner: CornerGeometry;
   /** Where the dot sits, in the node's units. */
   readonly center: LocalPoint;
@@ -49,9 +47,9 @@ export interface CornerWidgetProps {
  * The dot inside a selected line–line corner that rounds it when dragged.
  *
  * @remarks
- * It shows only for exactly one selected corner point of the edited layer, and only when
- * shift-font accepts the corner in every drawing of its glyph (`Font.cornerTargets`): each must
- * match, line up with and agree on it. The dot sits on the corner's bisector, `r / sin(α/2)`
+ * It shows only for exactly one selected corner point of the edited layer, and whenever that
+ * layer's own corner can be rounded: the glyph's other drawings, which a plain drag never reads,
+ * do not matter. The dot sits on the corner's bisector, `r / sin(α/2)`
  * from the vertex (the fillet's circle centre) plus a screen-sized rest offset,
  * so a drag along the bisector changes the radius linearly.
  */
@@ -79,10 +77,6 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
     if (!layer || !editor.isEditingLayer(layer)) return null;
 
     const state = this.#select.stateCell.value;
-    const targets =
-      state.type === "rounding" ? state.targets : this.#targetsFor(layer, object.pointId);
-    if (!targets) return null;
-
     const geometry = layer.geometryCell.value;
     const contour = geometry.contour(object.contourId);
     if (!contour) return null;
@@ -90,6 +84,7 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
     const index = contour.points.findIndex((point) => point.id === object.pointId);
     const corner = cornerAt(contour, index);
     if (corner.kind === "unsupported") return null;
+    if (noRoom(corner.geometry)) return null;
 
     editor.camera.trackViewportTransform();
     const unitsPerPixel = Math.abs(editor.hitRadiusIn(object.node)) / SCREEN_HIT_RADIUS;
@@ -107,42 +102,12 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
       node: object.node,
       pointId: object.pointId,
       contourId: object.contourId,
-      targets,
       corner: corner.geometry,
       center,
       offset,
       screenCenter,
       unitsPerPixel,
     };
-  }
-
-  /**
-   * The drawings an edit of the corner at `pointId` in `layer` reaches, or null when shift-font
-   * refuses it in one of them or the editor lacks one.
-   *
-   * @remarks
-   * Reads again when any drawing's values change, since matching and alignment depend on them.
-   */
-  #targetsFor(layer: GlyphLayer, pointId: PointId): readonly CornerWidgetTarget[] | null {
-    const editor = this.#editor;
-    const glyphId = editor.font.glyphIdForLayer(layer.id);
-    const glyph = glyphId ? editor.glyphForId(glyphId) : null;
-    if (!glyph) return null;
-
-    for (const drawing of glyph.layers) track(drawing.buffersChangedCell);
-
-    const read = editor.font.cornerTargets(layer.id, pointId);
-    if (!read) return null;
-
-    const targets: CornerWidgetTarget[] = [];
-    for (const target of read) {
-      const drawing = glyph.layerForId(target.layerId);
-      const contourId = drawing?.contourIdOfPoint(target.pointId) ?? null;
-      if (!drawing || !contourId) return null;
-
-      targets.push({ layer: drawing, pointId: target.pointId, contourId });
-    }
-    return targets;
   }
 
   /** The widget's props when `coords` is on its dot. */
@@ -167,6 +132,11 @@ export class CornerWidget extends CanvasItem<CornerWidgetProps> {
       screen.strokeCircle(props.screenCenter, radiusPx, theme.segment.selectedColor, widthPx);
     });
   }
+}
+
+/** Whether a sharp corner has no room to round, which shift-font would refuse. */
+function noRoom(corner: CornerGeometry): boolean {
+  return corner.radius === 0 && corner.maxRadius <= 0;
 }
 
 /** Where the dot sits for `corner` at `offset` past the fillet's circle centre, in the node's units. */

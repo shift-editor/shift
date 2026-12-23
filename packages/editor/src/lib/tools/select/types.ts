@@ -7,7 +7,6 @@ import type { Select } from "./Select";
 import type { PositionGuide } from "../../../types/positionEdit";
 import type { GridSnap } from "../../model/positions/GridSnap";
 import type { LocalBounds } from "../../../types/coordinates";
-import type { CornerWidgetTarget } from "../../../types/cornerWidget";
 
 export interface DragTarget {
   pointIds: PointId[];
@@ -95,8 +94,7 @@ export interface BendDrag {
  * - `resizing` -- dragging a bounding-box edge handle.
  * - `rotating` -- dragging a bounding-box corner to rotate.
  * - `bending` -- dragging a curve segment.
- * - `rounding` -- dragging a corner's radius dot, held `offset` units past the fillet's circle centre along the bisector,
- *   rounding the corner in each of `targets`, the glyph's drawings.
+ * - `rounding` -- dragging a corner's radius dot, held `offset` units past the fillet's circle centre along the bisector.
  */
 export type SelectState =
   | { type: "idle" }
@@ -106,6 +104,6 @@ export type SelectState =
   | { type: "resizing"; resize: ResizeDrag }
   | { type: "rotating"; rotate: RotateDrag }
   | { type: "bending"; bend: BendDrag }
-  | { type: "rounding"; offset: number; targets: readonly CornerWidgetTarget[] };
+  | { type: "rounding"; offset: number };
 
 export type SelectBehavior<TTool = Select> = Behavior<SelectState, TTool>;

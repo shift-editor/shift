@@ -76,7 +76,9 @@ pub use contour_edit::{
     ContourEditError, ContourEnd, ContourSide, CornerRefusal, DeleteMode, EditOption, JoinMode,
     UnknownEditOption,
 };
-pub use corner::{ContourShape, Corner, CornerGeometry, CornerIds, CornerTarget, LayerCornerIds};
+pub use corner::{
+    ContourShape, Corner, CornerGeometry, CornerIds, CornerScope, CornerTarget, LayerCornerIds,
+};
 pub use error::{CoreError, CoreResult, EntityKind, EntityRef, Require};
 pub use glyph_record::{GlyphLayerRecord, GlyphRecord, GlyphRecordChanges, GlyphRecords};
 pub use intents::*;

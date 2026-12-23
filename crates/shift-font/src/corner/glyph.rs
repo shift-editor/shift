@@ -1,16 +1,22 @@
-//! Rounding one corner in every drawing of a glyph at once (ADR 0002, phase 3).
+//! Rounding one corner in the edited drawing of a glyph, or in every drawing at once (ADR 0002).
 //!
-//! A corner's point has a counterpart in each of the glyph's other drawings
+//! A [`CornerScope`] says which. [`CornerScope::EditedLayer`] is a point edit like
+//! any other: it rounds the corner in the drawing it names and reads, opens,
+//! checks and changes no other. The glyph's drawings may stop matching as a
+//! result, which the outline check ([`crate::check`]) reports.
+//!
+//! [`CornerScope::EveryDrawing`] keeps the drawings interpolating. A corner's
+//! point has a counterpart in each of the glyph's other drawings
 //! ([`GlyphLayer::match_with`]), and rounding changes the point structure, so
-//! rounding it in one drawing alone would make the glyph stop interpolating.
-//! The edit therefore reaches every drawing that takes part in interpolation
+//! the edit reaches every drawing that takes part in interpolation
 //! ([`Glyph::located_layers`]) or none: each must match the edited one
 //! completely and line up with it point for point, recognise the corner, and
-//! agree on whether it is sharp, rounded, and which way it turns.
+//! agree on whether it is sharp, rounded, and which way it turns. It never
+//! shrinks to the edited drawing alone.
 //!
-//! The radius a gesture asks for is the edited drawing's. The other drawings
-//! follow its *accepted* radius, so dragging past the edited drawing's own
-//! limit changes nothing anywhere:
+//! The radius a gesture asks for is the edited drawing's. In every drawing the
+//! others follow its *accepted* radius, so dragging past the edited drawing's
+//! own limit changes nothing anywhere:
 //!
 //! - from a sharp corner, every drawing takes that radius, clamped to its own limit;
 //! - from a rounded corner, every drawing keeps its own radius's ratio to the
@@ -23,10 +29,11 @@
 //! the drawings only when each came out as planned.
 //!
 //! A gesture replays one request every frame against the drawings it began
-//! with, which cannot change meanwhile, so it checks that they match and line
-//! up once, when it begins ([`Font::corner_targets`]), and hands that verdict
-//! to each frame's [`SetCornerRadius`](crate::SetCornerRadius). Its commit
-//! hands none, so the drawings are checked again as the font has them then.
+//! with, which cannot change meanwhile, so an every-drawing gesture checks that
+//! they match and line up once, when it begins ([`Font::corner_targets`]), and
+//! hands that verdict to each frame's [`SetCornerRadius`](crate::SetCornerRadius)
+//! in [`CornerScope::EveryDrawing`]. Its commit hands none, so the drawings are
+//! checked again as the font has them then.
 
 use std::collections::HashMap;
 
@@ -34,6 +41,22 @@ use super::*;
 use crate::check::OutlineThresholds;
 use crate::contour_edit::CornerRefusal;
 use crate::{Font, LayerId};
+
+/// Which drawings of a glyph a corner edit changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "pack", derive(pack::Pack))]
+pub enum CornerScope {
+    /// Only the edited drawing. No other drawing is read, opened, checked or changed.
+    EditedLayer,
+    /// Every drawing of the glyph that interpolates, or none.
+    EveryDrawing {
+        /// What [`Font::corner_targets`] found when the gesture began, so each
+        /// frame reads the drawings it checked then rather than matching and
+        /// aligning them again. Empty checks every drawing as it is now, as the
+        /// commit does; so does a verdict that no longer names the glyph's drawings.
+        verified: Vec<CornerTarget>,
+    },
+}
 
 /// A drawing of the edited glyph, and the point in it that is the corner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,8 +105,8 @@ impl Font {
         Ok(readings.into_iter().map(|reading| reading.target).collect())
     }
 
-    /// Every drawing of `layer_id`'s glyph that a corner edit reaches, for
-    /// loading them before the edit applies.
+    /// Every drawing of `layer_id`'s glyph that an every-drawing corner edit
+    /// reaches, for loading them before the edit applies.
     pub fn corner_layer_ids(&self, layer_id: LayerId) -> Vec<LayerId> {
         let drawings = self
             .glyph_id_by_layer(layer_id)
@@ -96,13 +119,13 @@ impl Font {
         ids
     }
 
-    /// Rounds the corner at `point_id` of `layer_id` to `requested` in every
-    /// drawing of its glyph, or sharpens it at zero, and returns the layers it
+    /// Rounds the corner at `point_id` of `layer_id` to `requested`, or sharpens
+    /// it at zero, in the drawings `scope` names, and returns the layers it
     /// edited. The font is unchanged when this fails.
     ///
-    /// `verified` is what [`Self::corner_targets`] found when the gesture began:
-    /// while it still names every drawing, the drawings are not matched and
-    /// aligned again, only read. Pass none to check them as they are now.
+    /// With [`CornerScope::EveryDrawing`], `verified` is what
+    /// [`Self::corner_targets`] found when the gesture began: while it still names
+    /// every drawing, the drawings are not matched and aligned again, only read.
     ///
     /// # Errors
     ///
@@ -116,13 +139,23 @@ impl Font {
         point_id: &PointId,
         requested: f64,
         ids: &[LayerCornerIds],
-        verified: &[CornerTarget],
+        scope: &CornerScope,
     ) -> CoreResult<Vec<LayerId>> {
         if !requested.is_finite() {
             return Err(ContourEditError::NonFiniteRadius(requested).into());
         }
-        let readings = self.read_corner(layer_id, point_id, verified)?;
-        let radii = planned_radii(&readings, requested)?;
+        let (readings, radii) = match scope {
+            CornerScope::EditedLayer => {
+                let reading = self.require_layer(layer_id)?.read_corner(point_id)?;
+                let radius = reading.site.frame.admissible_radius(requested);
+                (vec![reading], vec![radius])
+            }
+            CornerScope::EveryDrawing { verified } => {
+                let readings = self.read_corner(layer_id, point_id, verified)?;
+                let radii = planned_radii(&readings, requested)?;
+                (readings, radii)
+            }
+        };
 
         let ids: HashMap<LayerId, &CornerIds> = ids
             .iter()

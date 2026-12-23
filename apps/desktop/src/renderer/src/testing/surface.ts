@@ -177,6 +177,14 @@ export interface CornerWidgetRead {
   readonly maxRadius: number;
 }
 
+/** What the corner dot did as a glyph was shown for the first time, as {@link EditorTestSurface.openGlyphReadingCornerDot} reads it. */
+export interface ColdCornerDot {
+  /** The dot read in the turn the glyph was shown, before the editor's load effects ran; null when none showed. */
+  readonly dot: CornerWidgetRead | null;
+  /** The dot once the editor settled, without any further action. */
+  readonly settled: CornerWidgetRead | null;
+}
+
 // The read types tests see beyond {@link EditorReads}'s. Each aliases the
 // `@shift/runtime` (or app reader) type agents read; tests import these,
 // never the runtime or `agent/`.
@@ -733,6 +741,12 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   hitDistance(): number;
   /** The Select tool's corner-radius dot; null when it shows none. Test-only. */
   cornerWidget(): CornerWidgetRead | null;
+  /**
+   * Shows glyph `name` with point `pointIndex` of its first contour selected, both in one turn, and
+   * reads the corner dot before the editor's effects have run, as a computed evaluated first would.
+   * Test-only.
+   */
+  openGlyphReadingCornerDot(name: string, pointIndex: number): Promise<ColdCornerDot>;
   /** How many canvas units one screen pixel spans at the current zoom. Test-only. */
   pixelSize(): number;
   /** The zoom level. Test-only: not agent data. */

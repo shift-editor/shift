@@ -1,6 +1,6 @@
 import { batch } from "../signals";
 import type { Point2D } from "@shift/geo";
-import type { CornerTarget } from "@shift/wasm/protocol";
+import type { CornerScope } from "@shift/wasm/protocol";
 import type { NewPoint } from "@shift/glyph-state";
 import {
   mintAnchorId,
@@ -22,8 +22,8 @@ interface CornerRadiusRequest {
   readonly pointId: PointId;
   readonly radius: number;
   readonly ids: readonly LayerCornerIds[];
-  /** What the gesture checked when it began, as shift-font's `corner_targets` read it. */
-  readonly verified: readonly CornerTarget[];
+  /** Which drawings the request changes, fixed when the gesture began. */
+  readonly scope: CornerScope;
 }
 
 /**
@@ -35,9 +35,10 @@ interface CornerRadiusRequest {
  * the final steps through the workspace intent path in one reactive batch;
  * canceling restores that base.
  *
- * An edit whose steps reach other layers of the glyph (a corner radius, which
- * the engine applies to every drawing or none) opens them as companions: their
- * bases are held, previewed, restored, and finished with the first layer's.
+ * An edit whose steps reach other layers of the glyph (a corner radius over
+ * every drawing, which the engine applies to all of them or none) opens them as
+ * companions: their bases are held, previewed, restored, and finished with the
+ * first layer's. An edit that reaches only its own layer opens none.
  */
 export class GlyphLayerEdit {
   readonly #glyphLayer: GlyphLayer;
@@ -121,26 +122,30 @@ export class GlyphLayerEdit {
    * the gesture replays one request against its base each frame, and commits the last.
    *
    * @remarks
-   * The engine rounds the corner in every drawing of the glyph or in none. When it refuses the
-   * request, the earlier request stays and the layers show it, as the gesture's last accepted frame.
+   * The engine rounds the corner in the drawings `scope` names: this edit's layer alone, or every
+   * drawing of the glyph or none, whose other layers the edit then holds as companions. When it
+   * refuses the request, the earlier request stays and the layers show it, as the gesture's last
+   * accepted frame.
    *
    * @param pointId - The corner's point, or either end of its fillet.
    * @param radius - The fillet radius in font units; zero restores the sharp corner.
-   * @param ids - The identities a sharp corner's new points take in each drawing, minted once per gesture.
-   * @param verified - The drawings and corner points the gesture checked when it began. While no
-   *   other change has reached the drawings, the engine reads them rather than matching and aligning
-   *   them again each frame; the commit always checks them again.
+   * @param ids - The identities a sharp corner's new points take in each drawing the scope reaches,
+   *   minted once per gesture.
+   * @param scope - Which drawings change, fixed for the gesture. For every drawing it carries what
+   *   the gesture checked when it began: while no other change has reached the drawings, the engine
+   *   reads those rather than matching and aligning them again each frame; the commit always
+   *   checks them again, and never narrows to this layer.
    * @returns Whether the engine accepted the request.
    */
   setCornerRadius(
     pointId: PointId,
     radius: number,
     ids: readonly LayerCornerIds[],
-    verified: readonly CornerTarget[],
+    scope: CornerScope,
   ): boolean {
     this.#assertOpen();
     const earlier = this.#cornerRadius;
-    this.#cornerRadius = { pointId, radius, ids, verified };
+    this.#cornerRadius = { pointId, radius, ids, scope };
     try {
       this.#preview();
       return true;
@@ -248,8 +253,8 @@ export class GlyphLayerEdit {
   /**
    * The gesture's contours, points, anchors, smoothness and closings, as the commit sends them.
    *
-   * @param checked - Whether a corner radius carries the drawings the gesture checked when it began;
-   *   the commit has shift-font check them again.
+   * @param checked - Whether a corner radius over every drawing carries the drawings the gesture
+   *   checked when it began; the commit has shift-font check them again.
    */
   #structuralSteps(checked: boolean): void {
     for (const [contourId, closed] of this.#contours) {
@@ -266,12 +271,27 @@ export class GlyphLayerEdit {
       this.#glyphLayer.closeContour(contourId);
     }
     if (this.#cornerRadius) {
-      const { pointId, radius, ids, verified } = this.#cornerRadius;
-      this.#glyphLayer.setCornerRadius(pointId, radius, ids, checked ? verified : []);
+      const { pointId, radius, ids, scope } = this.#cornerRadius;
+      this.#glyphLayer.setCornerRadius(
+        pointId,
+        radius,
+        ids,
+        checked ? scope : recheckedScope(scope),
+      );
     }
   }
 
   #assertOpen(): void {
     if (this.#closed) throw new Error("glyph layer edit is closed");
+  }
+}
+
+/** `scope` for a commit: every drawing is checked again as the font has them, and one layer stays one layer. */
+function recheckedScope(scope: CornerScope): CornerScope {
+  switch (scope.kind) {
+    case "editedLayer":
+      return scope;
+    case "everyDrawing":
+      return { kind: "everyDrawing", verified: [] };
   }
 }
