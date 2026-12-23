@@ -760,7 +760,7 @@ describe("KeyboardRouter", () => {
 describe("Cmd+V while the clipboard is read", () => {
   const SQUARE_SVG = '<svg><rect width="10" height="10"/></svg>';
   const editor = useTestEditor();
-  const variable = useTestEditor({ axes: [WEIGHT] });
+  const twoMasters = useTestEditor({ axes: [WEIGHT], sources: { Bold: { wght: 700 } } });
 
   /** The router for `surface`, with the drawing it shows asked for at insertion. */
   function routerFor(surface: EditorTestSurface): KeyboardRouter {
@@ -815,17 +815,36 @@ describe("Cmd+V while the clipboard is read", () => {
   });
 
   it("gives neither master the paste when the master changes before the read finishes", async () => {
-    const router = routerFor(variable);
-    variable.copyFromAnotherApp({ text: SQUARE_SVG });
+    const router = routerFor(twoMasters);
+    twoMasters.copyFromAnotherApp({ text: SQUARE_SVG });
 
-    variable.holdClipboardReads();
+    twoMasters.holdClipboardReads();
     const pending = router.handleKeyDown(cmdV());
-    variable.setLocation({ wght: 700 });
-    variable.releaseClipboardReads();
+    twoMasters.setLocation({ wght: 700 });
+    twoMasters.releaseClipboardReads();
     await pending;
 
-    expect(await variable.outline()).toEqual([]);
-    variable.setLocation({ wght: 400 });
-    expect(await variable.outline()).toEqual([]);
+    expect(await twoMasters.outline()).toEqual([]);
+    twoMasters.setLocation({ wght: 400 });
+    expect(await twoMasters.outline()).toEqual([]);
+  });
+
+  it("leaves the glyph alone when the router is disposed before the read finishes, though the surface still shows it", async () => {
+    const router = routerFor(editor);
+    editor.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    editor.holdClipboardReads();
+    const pending = router.handleKeyDown(cmdV());
+    // The stale pathname ref of an unmounted Editor: the drawing still reads as shown.
+    expect(editor.drawingShown()).toBe(true);
+    router.dispose();
+    editor.releaseClipboardReads();
+    await pending;
+
+    expect(editor.drawingShown()).toBe(true);
+    expect(await editor.outline()).toEqual([]);
+
+    await routerFor(editor).handleKeyDown(cmdV());
+    expect(await extentOf(editor)).toEqual([0, 0, 1000, 1000]);
   });
 });

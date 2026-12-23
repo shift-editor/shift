@@ -30,6 +30,7 @@ export class KeyboardRouter {
   #canvasFallbackKeyDown: KeyBinding[];
   #globalKeyUp: KeyBinding[];
   #temporaryHandActive = false;
+  #disposed = false;
 
   constructor(getContext: () => KeyContext, runCommand: KeyboardCommandHandler) {
     this.#getContext = getContext;
@@ -44,12 +45,26 @@ export class KeyboardRouter {
     this.#globalKeyUp = createGlobalKeyUpBindings(handlers);
   }
 
+  /**
+   * Retires the router with the view that owns it. Keys are no longer handled, and
+   * `drawingShown` answers false in every context already handed out, so a paste still
+   * reading the clipboard cannot reach a drawing the view no longer shows.
+   */
+  dispose(): void {
+    this.#disposed = true;
+  }
+
+  #context(): KeyContext {
+    const ctx = this.#getContext();
+    return { ...ctx, drawingShown: () => !this.#disposed && ctx.drawingShown() };
+  }
+
   async handleKeyDown(e: KeyboardEvent): Promise<boolean> {
-    if (isEditableTarget(e.target)) {
+    if (this.#disposed || isEditableTarget(e.target)) {
       return false;
     }
 
-    const ctx = this.#getContext();
+    const ctx = this.#context();
 
     // Claimed before the first await: a later preventDefault can miss the
     // native focus move, and on the canvas Tab belongs to the tools.
@@ -81,11 +96,11 @@ export class KeyboardRouter {
   }
 
   async handleKeyUp(e: KeyboardEvent): Promise<boolean> {
-    if (isEditableTarget(e.target)) {
+    if (this.#disposed || isEditableTarget(e.target)) {
       return false;
     }
 
-    const ctx = this.#getContext();
+    const ctx = this.#context();
 
     if (await this.#runBindings(this.#globalKeyUp, ctx, e)) {
       return true;

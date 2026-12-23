@@ -118,6 +118,9 @@ export const Editor = () => {
     return () => {
       document.removeEventListener("keydown", keyDownHandler);
       document.removeEventListener("keyup", keyUpHandler);
+      // The pathname ref outlives this view's last render, so a paste still reading the
+      // clipboard would see the drawing as shown after navigating away.
+      keyboardRouter.dispose();
     };
   }, [editor, ready]);
 
