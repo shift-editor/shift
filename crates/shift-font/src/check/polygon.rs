@@ -4,11 +4,11 @@ use kurbo::{BezPath, Line, PathEl, Point};
 
 /// A closed outline as its vertices; the last vertex joins the first.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Polygon(Vec<Point>);
+pub(crate) struct Polygon(Vec<Point>);
 
 impl Polygon {
     /// Flattens a closed path to within `tolerance` font units.
-    pub(super) fn flatten(path: &BezPath, tolerance: f64) -> Self {
+    pub(crate) fn flatten(path: &BezPath, tolerance: f64) -> Self {
         let mut vertices = Vec::new();
         kurbo::flatten(path, tolerance, |element| match element {
             PathEl::MoveTo(point) | PathEl::LineTo(point) => vertices.push(point),
@@ -17,12 +17,12 @@ impl Polygon {
         Self(vertices)
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
     /// The edges in order, the last one closing back to the first vertex.
-    pub(super) fn edges(&self) -> impl Iterator<Item = Line> + '_ {
+    pub(crate) fn edges(&self) -> impl Iterator<Item = Line> + '_ {
         let next = self.0.iter().cycle().skip(1);
         self.0
             .iter()
@@ -31,7 +31,7 @@ impl Polygon {
     }
 
     /// The signed area, positive when the vertices run counter-clockwise.
-    pub(super) fn area(&self) -> f64 {
+    pub(crate) fn area(&self) -> f64 {
         self.edges()
             .map(|edge| edge.p0.to_vec2().cross(edge.p1.to_vec2()))
             .sum::<f64>()
@@ -39,7 +39,7 @@ impl Polygon {
     }
 
     /// Whether `point` lies inside, by the even-odd rule.
-    pub(super) fn contains(&self, point: Point) -> bool {
+    pub(crate) fn contains(&self, point: Point) -> bool {
         self.edges()
             .filter(|edge| ray_crosses(*edge, point))
             .count()
@@ -48,12 +48,12 @@ impl Polygon {
     }
 
     /// Whether every vertex lies inside `outer`; callers rule out crossing edges.
-    pub(super) fn is_inside(&self, outer: &Self) -> bool {
+    pub(crate) fn is_inside(&self, outer: &Self) -> bool {
         self.0.iter().all(|&point| outer.contains(point))
     }
 
     /// Whether an edge of this polygon properly crosses an edge of `other`.
-    pub(super) fn crosses(&self, other: &Self) -> bool {
+    pub(crate) fn crosses(&self, other: &Self) -> bool {
         self.edges().any(|edge| {
             other
                 .edges()
@@ -62,7 +62,7 @@ impl Polygon {
     }
 
     /// Whether two edges that don't share a vertex properly cross.
-    pub(super) fn crosses_itself(&self) -> bool {
+    pub(crate) fn crosses_itself(&self) -> bool {
         let edges = self.edges().collect::<Vec<_>>();
         let count = edges.len();
         let apart = |i: usize, j: usize| (j + 1) % count != i;

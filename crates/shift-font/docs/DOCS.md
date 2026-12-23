@@ -46,7 +46,8 @@ crates/shift-font/src/
   contour_edit.rs  -- whole-contour edits: delete points and reconnect (fit or gap), split a segment, line to cubic, close or join by ends
   curve_fit.rs     -- one cubic or quadratic fitted to a connected run of segments, for deletion
   point_arrange.rs -- transform, align and distribute selected points; shift a sidebearing
-  svg_path.rs      -- contours from SVG path data, for authoring payloads and pasted SVG
+  svg_path.rs      -- contours from SVG path data, for authoring payloads and pasted bare path data
+  svg_document.rs  -- contours from a pasted SVG document or fragment (roxmltree + svgtypes), fitted to an em
   wire/            -- the shapes the bridge and the editor's WebAssembly carry to TypeScript: snapshots, layer values, `FontReplacement`, id parsing
   naming.rs        -- names for new glyphs and anchors: the name, or the name numbered `.1`, `.2`, ...
   interpolation.rs -- source compatibility, reusable bases, source values
@@ -235,6 +236,7 @@ A component can also draw its base glyph somewhere other than where its glyph is
 - A source with no layer for a glyph is not an empty glyph: it resolves through interpolation or fallback and is simply non-editable at that source. Only an authored empty layer means blank.
 - Never select the first remaining source after default-source deletion. Designspace defaults are location-defined, and Shift compilation requires the identified default to remain a master at the normalized default location; unsupported deletion must fail before mutation.
 - Anchor count/name/order compatibility is a Shift-specific restriction (anchor positions share the glyph interpolation vector). Do not assume fontTools or OpenType define it when relaxing or tightening compatibility rules.
+- `svg_document::contours_from_svg_document` reads shapes, not appearance. It ignores paint, clipping (clipped artwork comes in whole), `viewBox`, `width`, `height` and `<style>` sheets and classes: `display: none` and `fill-rule` count only as attributes or inline `style`, so an Illustrator class like `.st0{fill-rule:evenodd}` is not seen. A stroked path comes in as its centreline. Even-odd orientation compares closed contours of one element by containment, so self-overlapping or crossing even-odd contours are not resolved. `use`, `text`, `image` and `foreignObject` are skipped and reported; nested `svg` elements are read as groups, with no offset or viewBox of their own. Bare path data goes through `svg_path::contours_from_svg_path` instead: font units, y up, no scaling.
 
 ## Verification
 
