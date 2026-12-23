@@ -12,6 +12,7 @@ import {
   ToggleSmooth,
   UpgradeSegment,
   BendCurve,
+  CornerRadiusDrag,
   SelectHover,
   SegmentDoubleClick,
   NodeDoubleClick,
@@ -26,6 +27,7 @@ import { objectIsKindOf, type ShiftObject } from "../../../types/object";
 import type { Canvas } from "../../editor/rendering/Canvas";
 import { SnapLines } from "../../editor/rendering/overlays/SnapLines";
 import { SelectBoundingBox } from "./BoundingBox";
+import { CornerWidget } from "./CornerWidget";
 import { SelectMarquee } from "./Marquee";
 import { SelectUpgradePreview } from "./SelectUpgradePreview";
 import { EndpointDrop } from "./EndpointDrop";
@@ -36,11 +38,13 @@ export class Select extends BaseTool<SelectState, Select> {
   readonly id: ToolName = "select";
   readonly boundingBox = new SelectBoundingBox(this);
   readonly marquee = new SelectMarquee(this);
+  readonly cornerWidget = new CornerWidget(this);
   readonly upgradePreview = new SelectUpgradePreview(this);
   readonly #snapLines = new SnapLines();
 
   readonly behaviors: SelectBehavior[] = [
     new ToggleSmooth(),
+    new CornerRadiusDrag(),
     new SegmentDoubleClick(),
     new NodeDoubleClick(),
     new UpgradeSegment(),
@@ -95,6 +99,8 @@ export class Select extends BaseTool<SelectState, Select> {
         return this.boundingBox.cursorForRotationCorner(state.rotate.corner);
       case "bending":
         return { type: "bend" };
+      case "rounding":
+        return { type: "default" };
     }
 
     const coords = this.editor.input.pointerCell.value;
@@ -138,7 +144,8 @@ export class Select extends BaseTool<SelectState, Select> {
       state.type === "translating" ||
       state.type === "resizing" ||
       state.type === "rotating" ||
-      state.type === "bending"
+      state.type === "bending" ||
+      state.type === "rounding"
     );
   }
 
@@ -171,6 +178,7 @@ export class Select extends BaseTool<SelectState, Select> {
       this.boundingBox.draw(canvas);
     }
 
+    this.cornerWidget.draw(canvas);
     this.marquee.draw(canvas);
     this.upgradePreview.draw(canvas);
 

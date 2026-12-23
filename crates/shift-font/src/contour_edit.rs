@@ -9,7 +9,8 @@ use kurbo::{CubicBez, Line, ParamCurve, PathSeg, Point as KurboPoint, QuadBez};
 use crate::curve_fit::{CurveFitError, fit_cubic, fit_quadratic};
 use crate::error::{CoreError, CoreResult, Require};
 use crate::{
-    Contour, ContourId, GlyphLayer, Point, PointId, PointType, SegmentIndexIter, SegmentIndices,
+    Contour, ContourId, GlyphLayer, LayerId, Point, PointId, PointType, SegmentIndexIter,
+    SegmentIndices,
 };
 
 /// Which of the edit options in this module and `point_arrange` a name
@@ -130,6 +131,56 @@ pub enum ContourEditError {
 
     #[error("contour {0} needs two on-curve points to close")]
     TooFewOnCurvePoints(ContourId),
+
+    #[error("point {0} is not a corner between two lines that can be rounded")]
+    UnsupportedCorner(PointId),
+
+    #[error("a corner radius is a number, not {0}")]
+    NonFiniteRadius(f64),
+
+    #[error("the corner cannot be rounded in every drawing of its glyph: {0}")]
+    CornerRefused(#[from] CornerRefusal),
+}
+
+/// Why a corner cannot be rounded in the drawings a [`CornerScope`](crate::CornerScope) names.
+///
+/// Each variant names the drawing that stopped the edit, which then changes
+/// none. Only an edited-layer scope can name nothing but the edited drawing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "pack", derive(pack::Pack))]
+pub enum CornerRefusal {
+    #[error("layer {layer} is not one of the glyph's drawings that interpolate")]
+    NotADrawing { layer: LayerId },
+
+    #[error("layer {layer} does not match the structure of the edited layer")]
+    Unmatched { layer: LayerId },
+
+    #[error("layer {layer} starts, orders or runs its contours differently from the edited layer")]
+    Misaligned { layer: LayerId },
+
+    #[error("the point is not a corner between two lines that can be rounded in layer {layer}")]
+    Unsupported { layer: LayerId },
+
+    #[error("the corner in layer {layer} has no room to round")]
+    NoRoom { layer: LayerId },
+
+    #[error("the corner in layer {layer} is not as rounded as in the edited layer")]
+    MixedState { layer: LayerId },
+
+    #[error("the corner in layer {layer} turns the other way")]
+    OppositeTurn { layer: LayerId },
+
+    #[error("a rounded corner of that size cannot be kept in layer {layer}")]
+    Unsustainable { layer: LayerId },
+
+    #[error("no points were minted for the corner in layer {layer}")]
+    MissingIds { layer: LayerId },
+}
+
+impl From<CornerRefusal> for CoreError {
+    fn from(refusal: CornerRefusal) -> Self {
+        ContourEditError::from(refusal).into()
+    }
 }
 
 impl GlyphLayer {

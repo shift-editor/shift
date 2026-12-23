@@ -1208,7 +1208,7 @@ impl LayerIntent for ShiftSidebearing {
 
 impl Font {
     /// Runs `edit` on a layer and reindexes it against the layer as it was.
-    fn edit_layer(
+    pub(crate) fn edit_layer(
         &mut self,
         layer_id: LayerId,
         edit: impl FnOnce(&mut GlyphLayer) -> CoreResult<()>,

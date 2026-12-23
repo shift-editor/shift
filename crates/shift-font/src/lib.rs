@@ -41,6 +41,7 @@ pub mod compiled_header;
 pub mod composite;
 pub mod condition_text;
 pub mod contour_edit;
+pub mod corner;
 pub mod curve;
 pub mod curve_fit;
 pub mod drag_rules;
@@ -72,7 +73,11 @@ pub use changes::*;
 pub use compiled_header::CompiledHeader;
 pub use condition_text::{AxisNaming, ConditionSpace, ConditionTextError, ValueRange};
 pub use contour_edit::{
-    ContourEditError, ContourEnd, ContourSide, DeleteMode, EditOption, JoinMode, UnknownEditOption,
+    ContourEditError, ContourEnd, ContourSide, CornerRefusal, DeleteMode, EditOption, JoinMode,
+    UnknownEditOption,
+};
+pub use corner::{
+    ContourShape, Corner, CornerGeometry, CornerIds, CornerScope, CornerTarget, LayerCornerIds,
 };
 pub use error::{CoreError, CoreResult, EntityKind, EntityRef, Require};
 pub use glyph_record::{GlyphLayerRecord, GlyphRecord, GlyphRecordChanges, GlyphRecords};

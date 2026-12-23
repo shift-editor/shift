@@ -188,7 +188,8 @@ export class GlyphLayerState {
    *
    * @remarks
    * `null` outside a local edit. When a workspace echo lands mid-edit the base
-   * moves to the newly accepted state before the edit is replayed on top.
+   * moves to the newly accepted state before the edit is replayed on top; if
+   * the replay throws, the base stays as it was.
    */
   get editBaseCell(): Signal<GlyphState | null> {
     return this.#editBaseState;
@@ -280,13 +281,32 @@ export class GlyphLayerState {
     this.#show(shown);
   }
 
+  /**
+   * Shows `state`, then has an active edit replay itself on it as its new base.
+   *
+   * @remarks
+   * When the replay throws, the layer shows what it showed and keeps the base it had before
+   * `state` arrived, so cancelling the edit never restores a state the replay refused.
+   */
   #publish(state: LayerUpdate): void {
     batch(() => {
-      this.#show(state);
-      if (!this.#reapplyEdit) return;
+      const reapply = this.#reapplyEdit;
+      if (!reapply) {
+        this.#show(state);
+        return;
+      }
 
+      const shown = this.state;
+      const base = this.#editBaseState.peek();
+      this.#show(state);
       this.#editBaseState.set(this.state);
-      this.#reapplyEdit();
+      try {
+        reapply();
+      } catch (error) {
+        this.#editBaseState.set(base);
+        this.#show(shown);
+        throw error;
+      }
     });
   }
 

@@ -33,7 +33,7 @@ import {
 } from "@shift/editor";
 import { featureReadMessage } from "@shift/editor/text";
 import { externalAxisLocationFromRecord } from "@shift/editor/variation";
-import { effect } from "@shift/editor/signals";
+import { batch, effect } from "@shift/editor/signals";
 import type { AlignmentType, DistributeType } from "@shift/editor/transform";
 import {
   kerningValueEdit,
@@ -127,6 +127,8 @@ import type {
   AxisFixture,
   AxisLocation,
   CanvasFrame,
+  ColdCornerDot,
+  CornerWidgetRead,
   DrawnGlyph,
   DrawnOutlineIds,
   DrawOptions,
@@ -872,6 +874,11 @@ export class TestEditor extends Editor implements EditorTestSurface {
     this.#holdDrag(this.#dragBetween(from, to, modifiers));
   }
 
+  moveHeldTo(to: Point2D, modifiers?: Modifiers): void {
+    const screen = this.localToScreen(to);
+    this.pointerMove(screen.x, screen.y, modifiers);
+  }
+
   async doubleClickAt(position: Point2D, modifiers?: Modifiers): Promise<void> {
     await this.clickLocal(position.x, position.y, modifiers);
     await this.clickLocal(position.x, position.y, modifiers);
@@ -961,6 +968,26 @@ export class TestEditor extends Editor implements EditorTestSurface {
     await this.font.loadGlyph(glyphId);
     if (!this.#tabs.openGlyph(glyphId).node) throw new Error(`openGlyph could not open ${name}`);
     await this.settle();
+  }
+
+  async openGlyphReadingCornerDot(name: string, pointIndex: number): Promise<ColdCornerDot> {
+    const glyphId = this.#glyphNamed(name);
+    await this.font.loadGlyph(glyphId);
+    const glyph = this.glyphForId(glyphId);
+    const layer = glyph?.layerForSource(this.font.defaultSource.id);
+    const point = layer?.geometryCell.peek().contours[0]?.points[pointIndex];
+    if (!layer || !point)
+      throw new Error(`${name} has no point ${pointIndex} in its first contour`);
+
+    // The scene shows the glyph and selects the point in one turn, so the dot is read before the
+    // editor settles. Whether the engine has loaded the glyph by then is not observable here.
+    const read = batch(() => {
+      if (!this.#tabs.openGlyph(glyphId).node) throw new Error(`could not open ${name}`);
+      this.select([point.id]);
+      return { dot: this.cornerWidget() };
+    });
+    await this.settle();
+    return { ...read, settled: this.cornerWidget() };
   }
 
   setGlyphIdentity(name: string, newName: string, unicodes: readonly number[]): void {
@@ -1522,6 +1549,23 @@ export class TestEditor extends Editor implements EditorTestSurface {
     });
   }
 
+  async movePointsFromElsewhere(
+    source: string,
+    moves: readonly { readonly id: PointId; readonly position: Point2D }[],
+  ): Promise<void> {
+    const { layerId } = await this.layerAt(source);
+    await this.workspaceEditCoordinator.apply([
+      {
+        kind: "movePoints",
+        movePoints: {
+          layerId,
+          pointIds: moves.map((move) => move.id),
+          coords: moves.flatMap((move) => [move.position.x, move.position.y]),
+        },
+      },
+    ]);
+  }
+
   async glyphAt(location: AxisLocation): Promise<ResolvedGlyph | null> {
     const glyphId = this.glyphRecord?.id;
     if (!glyphId) throw new Error("glyphAt needs an open glyph");
@@ -1621,6 +1665,13 @@ export class TestEditor extends Editor implements EditorTestSurface {
 
   drawnOutline(): Outline {
     return this.#reads.editor.drawnOutline();
+  }
+
+  drawnOutlineAt(source: string): Outline {
+    const found = this.source({ name: source });
+    if (!found) throw new Error(`The font has no source named ${source}`);
+
+    return this.#reads.editor.drawnOutline(found.id);
   }
 
   drawnHandles(): readonly DrawnHandle[] {
@@ -1823,6 +1874,17 @@ export class TestEditor extends Editor implements EditorTestSurface {
 
   pixelSize(): number {
     return this.camera.screenToSceneDistance(1);
+  }
+
+  cornerWidget(): CornerWidgetRead | null {
+    const props = this.toolIf("select")?.cornerWidget.propsSnapshot();
+    if (!props) return null;
+
+    return {
+      position: props.center,
+      radius: props.corner.radius,
+      maxRadius: props.corner.maxRadius,
+    };
   }
 
   zoomLevel(): number {

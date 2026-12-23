@@ -16,6 +16,7 @@ import type {
   Location,
   KerningSide,
   LayerId,
+  PointId,
   NodeId,
   SlugWeightSet,
   SourceId,
@@ -56,6 +57,7 @@ import {
 } from "@shift/wasm/engine";
 import type {
   ConditionValue,
+  CornerRead,
   Counterparts,
   EditLocation,
   EditablePair,
@@ -350,6 +352,17 @@ export class EngineSession {
    */
   counterparts(reference: LayerId, target: LayerId, ids: Counterparts): Counterparts | null {
     return this.#reads.counterparts(reference, target, ids.points, ids.anchors, ids.components);
+  }
+
+  /**
+   * The drawings an edit of the corner at `point` in `layer` reaches, as
+   * shift-font's `Font::corner_targets` finds them, or why it cannot edit
+   * them together.
+   *
+   * @throws A `CornerReadError` for a drawing not loaded, or a layer unknown.
+   */
+  cornerTargets(layer: LayerId, point: PointId): CornerRead {
+    return this.#reads.cornerTargets(layer, point);
   }
 
   /** What renaming a glyph to `name` does, as shift-font's `Font::glyph_rename` decides. */

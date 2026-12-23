@@ -30,9 +30,9 @@ use shift_font::glyph_identity::GlyphIdentityChange;
 use shift_font::linked_metrics::SideLink;
 use shift_font::{
     AnchorId, Axis, AxisId, ComponentId, ComponentInheritance, Condition, ConditionRange,
-    Counterparts, CounterpartsError, FontChangeFlag, GlyphId, GlyphPreview, GlyphRecords, LayerId,
-    MetricValue, MissingKerningOrigin, NeverUsedSwap, NodeId, PointId, ResolvedKerning, Source,
-    SourceId,
+    CornerRefusal, CornerTarget, Counterparts, CounterpartsError, FontChangeFlag, GlyphId,
+    GlyphPreview, GlyphRecords, LayerId, MetricValue, MissingKerningOrigin, NeverUsedSwap, NodeId,
+    PointId, ResolvedKerning, Source, SourceId,
 };
 use shift_text::layout::{LayoutError, TextLayout};
 
@@ -316,6 +316,20 @@ pub trait EngineReads {
         anchors: Vec<AnchorId>,
         components: Vec<ComponentId>,
     ) -> Result<Option<Counterparts>, CounterpartsReadError>;
+    /// The drawings an edit of the corner at `point_id` in `layer_id` reaches, each
+    /// with that corner's point there, as `Font::corner_targets` finds them,
+    /// unsaved edits included; or why the corner cannot be edited across them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CornerReadError::NotLoaded`] for a drawing of the glyph the
+    /// session has not loaded, and [`CornerReadError::Unreadable`] for a layer
+    /// the font lacks.
+    fn corner_targets(
+        &self,
+        layer_id: LayerId,
+        point_id: PointId,
+    ) -> Result<CornerRead, CornerReadError>;
     /// The font's records a store answers beside its axes, sources, kerning
     /// and glyph records: its metadata, metrics and metric rows, how source
     /// metrics interpolate, its axis mappings and their compiled bases, its
@@ -491,6 +505,26 @@ impl FeatureListError {
     }
 }
 
+/// What a corner edit reaches, as [`EngineReads::corner_targets`] answers.
+#[derive(Clone, Debug, PartialEq, Eq, Pack)]
+pub enum CornerRead {
+    /// Every drawing takes part: the edited one first, then the others.
+    Targets { targets: Vec<CornerTarget> },
+    /// A drawing cannot take part, so the corner is edited in none.
+    Refused { refusal: CornerRefusal },
+}
+
+/// Why [`EngineReads::corner_targets`] could not answer.
+#[derive(Clone, Debug, PartialEq, Eq, Pack, thiserror::Error)]
+pub enum CornerReadError {
+    /// The session has not loaded `layer`; load its glyph first.
+    #[error("layer {layer} is not loaded")]
+    NotLoaded { layer: LayerId },
+    /// The font could not read the corner.
+    #[error("the corner cannot be read: {detail}")]
+    Unreadable { detail: String },
+}
+
 /// Why [`EngineReads::counterparts`] could not answer.
 #[derive(Clone, Debug, PartialEq, Eq, Pack, thiserror::Error)]
 pub enum CounterpartsReadError {
@@ -578,21 +612,21 @@ mod exports {
     use shift_font::wire::values::{self, WireParse};
     use shift_font::wire::{self as wire, GlyphLayerSnapshot};
     use shift_font::{
-        AxisMapping, AxisMappingBasis, AxisRole, DesignLocation, DesignNormalization,
-        ExternalLocation, Font, FontChangeImpact, FontCopyId, Glyph, GlyphId, GlyphRecords,
-        InterpolationBasis, Kerning, KerningSide, Location, MissingKerningOrigin, ResolvedKerning,
-        SourceId, VariationBasis,
+        AxisMapping, AxisMappingBasis, AxisRole, ContourEditError, CoreError, DesignLocation,
+        DesignNormalization, ExternalLocation, Font, FontChangeImpact, FontCopyId, Glyph, GlyphId,
+        GlyphRecords, InterpolationBasis, Kerning, KerningSide, Location, MissingKerningOrigin,
+        ResolvedKerning, SourceId, VariationBasis,
     };
     use shift_text::layout::FeatureSetting;
     use wasm_bindgen::prelude::*;
 
     use super::{
         AnchorId, Axis, AxisId, CompiledVariationError, ComponentId, ComponentInheritance,
-        Condition, ConditionRange, ConditionValue, Counterparts, CounterpartsReadError,
-        EditablePair, EngineReads, FeatureListError, FeatureSubstitution, FontChangeFlag,
-        FontFeature, FontHeader, FontRecordsError, GlyphIdentityChange, GlyphSnapshot,
-        InterpolatedMetrics, KerningSnapshot, LayerId, LayoutError, NeverUsedSwap, NodeId,
-        PageLayout, PageLayoutError, PageLayoutRequest, PlacedText, PointId, RevisedNode,
+        Condition, ConditionRange, ConditionValue, CornerRead, CornerReadError, Counterparts,
+        CounterpartsReadError, EditablePair, EngineReads, FeatureListError, FeatureSubstitution,
+        FontChangeFlag, FontFeature, FontHeader, FontRecordsError, GlyphIdentityChange,
+        GlyphSnapshot, InterpolatedMetrics, KerningSnapshot, LayerId, LayoutError, NeverUsedSwap,
+        NodeId, PageLayout, PageLayoutError, PageLayoutRequest, PlacedText, PointId, RevisedNode,
         SceneNode, Source, SourceSetWeights, TextLayoutRequest, engine_reads_request,
     };
     use crate::engine::{Engine, with_engine};
@@ -1301,6 +1335,31 @@ mod exports {
                 &anchors,
                 &components,
             )?)
+        }
+
+        fn corner_targets(
+            &self,
+            layer_id: LayerId,
+            point_id: PointId,
+        ) -> Result<CornerRead, CornerReadError> {
+            let font = self.session.font();
+            let residency = self.session.residency();
+            let unloaded = font
+                .corner_layer_ids(layer_id)
+                .into_iter()
+                .find(|drawing| residency.is_unloaded(*drawing));
+            if let Some(layer) = unloaded {
+                return Err(CornerReadError::NotLoaded { layer });
+            }
+            match font.corner_targets(layer_id, &point_id) {
+                Ok(targets) => Ok(CornerRead::Targets { targets }),
+                Err(CoreError::ContourEdit(ContourEditError::CornerRefused(refusal))) => {
+                    Ok(CornerRead::Refused { refusal })
+                }
+                Err(error) => Err(CornerReadError::Unreadable {
+                    detail: error.to_string(),
+                }),
+            }
         }
 
         fn font_header(&self) -> Result<FontHeader, FontRecordsError> {

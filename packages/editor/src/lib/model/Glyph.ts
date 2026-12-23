@@ -7,6 +7,7 @@ import type {
   ComponentId,
   ContourEnd,
   ContourId,
+  LayerCornerIds,
   GlyphComponents,
   GlyphHandle,
   GlyphId,
@@ -49,7 +50,7 @@ import type {
 } from "../../types/glyph";
 import { followingPlacements } from "../wasm/anchors";
 import { anchors as anchorRules } from "@shift/wasm";
-import type { PropagatedAnchors, PropagationAnchor } from "@shift/wasm/protocol";
+import type { CornerScope, PropagatedAnchors, PropagationAnchor } from "@shift/wasm/protocol";
 import type { DesignAxisLocation, ExternalAxisLocation } from "../../types/variation";
 import type { WeightedSource } from "../../types/glyphRender";
 import {
@@ -113,7 +114,7 @@ import { ComponentTransformEdit } from "./ComponentTransformEdit";
 import { SidebearingEdit } from "./SidebearingEdit";
 import type { Sidebearing } from "../../types/spacing";
 import { GlyphTransformEdit, type GlyphTransformOptions } from "./GlyphTransformEdit";
-import type { GlyphLayerState } from "./GlyphLayerState";
+import type { GlyphLayerState, LayerUpdate } from "./GlyphLayerState";
 import type { ContourBuffer } from "./ContourBuffer";
 import type { LayerBuffers, LayerChangeToken } from "./LayerBuffers";
 import { LayerIntents } from "../workspace/LayerIntents";
@@ -245,14 +246,15 @@ class GlyphLayerWriter {
    * same layer methods the gesture's commit does; their intents are collected
    * instead of sent. With no intents, shows the layer as the gesture began.
    *
+   * @returns Every layer the intents would touch, as they would leave it.
    * @throws When there is no engine to ask, or it rejects the intents.
    */
-  preview(steps: () => void): void {
+  preview(steps: () => void): readonly LayerUpdate[] {
     // A refused gesture shows the layer as it began.
     if (this.#gate.closed) {
       this.#gate.refuses();
       this.#state.state.showPreview(null);
-      return;
+      return [];
     }
     const editCoordinator = this.#editCoordinator;
     if (!editCoordinator) throw new Error("a preview needs the window's editing engine");
@@ -271,10 +273,11 @@ class GlyphLayerWriter {
     const state = this.#state.state;
     if (intents.length === 0) {
       state.showPreview(null);
-      return;
+      return [];
     }
-    const shown = editCoordinator.preview(intents).find((layer) => layer.layerId === state.layerId);
-    state.showPreview(shown ?? null);
+    const layers = editCoordinator.preview(intents);
+    state.showPreview(layers.find((layer) => layer.layerId === state.layerId) ?? null);
+    return layers;
   }
 
   /**
@@ -611,6 +614,15 @@ class GlyphLayerWriter {
 
   setPointSmooth(pointId: PointId, smooth: boolean): void {
     this.#workspaceIntents.setPointSmooth({ pointId, smooth });
+  }
+
+  setCornerRadius(
+    pointId: PointId,
+    radius: number,
+    ids: readonly LayerCornerIds[],
+    scope: CornerScope,
+  ): void {
+    this.#workspaceIntents.setCornerRadius({ pointId, radius, ids, scope });
   }
 
   toggleSmooth(pointId: PointId): void {
@@ -994,9 +1006,15 @@ export class GlyphLayer {
     this.#writer.transformLayer(matrix);
   }
 
-  /** Begins a reversible edit that mutates this layer's reactive topology directly. */
-  beginEdit(): GlyphLayerEdit {
-    return new GlyphLayerEdit(this, this.#writer.layerState);
+  /**
+   * Begins a reversible edit that mutates this layer's reactive topology directly.
+   *
+   * @param companions - Other layers the edit's steps change with this one, which it previews,
+   *   cancels and finishes with it: the glyph's other drawings, for a corner radius over every drawing.
+   */
+  beginEdit(companions: readonly GlyphLayer[] = []): GlyphLayerEdit {
+    const held = companions.map((layer) => ({ layer, state: layer.#writer.layerState }));
+    return new GlyphLayerEdit(this, this.#writer.layerState, held);
   }
 
   /**
@@ -1386,6 +1404,20 @@ export class GlyphLayer {
     this.#writer.preview(steps);
   }
 
+  /**
+   * Shows this layer and `others` as `steps` would leave them, without keeping
+   * them: for an edit whose one intent reaches several layers of a glyph. Each
+   * layer in `others` must have an active edit, and shows its base when the
+   * steps leave it alone.
+   */
+  previewAcross(steps: () => void, others: readonly GlyphLayer[]): void {
+    const shown = this.#writer.preview(steps);
+    for (const other of others) {
+      const state = other.#writer.layerState;
+      state.showPreview(shown.find((layer) => layer.layerId === state.layerId) ?? null);
+    }
+  }
+
   /** Lays text out as `steps` would leave this layer; see the writer's `previewInText`. */
   previewInText(steps: () => void): void {
     this.#writer.previewInText(steps);
@@ -1475,6 +1507,29 @@ export class GlyphLayer {
    */
   setPointSmooth(pointId: PointId, smooth: boolean): void {
     this.#writer.setPointSmooth(pointId, smooth);
+  }
+
+  /**
+   * Rounds a line–line corner to `radius`, or sharpens it at zero, in the drawings `scope` names:
+   * this layer alone, or this layer and the glyph's every other drawing, or none. The engine
+   * clamps the radius to what the corner's edges allow, and with every drawing the others follow
+   * the radius it keeps here.
+   *
+   * @param pointId - The corner's point, or either end of its fillet; it keeps its identity.
+   * @param radius - The fillet radius in font units.
+   * @param ids - Identities for the three points a sharp corner gains in each drawing the scope
+   *   reaches, minted by the caller.
+   * @param scope - Which drawings change. For every drawing, what the gesture checked when it
+   *   began, which the engine reads in place of matching and aligning them again; none checks them
+   *   as they are.
+   */
+  setCornerRadius(
+    pointId: PointId,
+    radius: number,
+    ids: readonly LayerCornerIds[],
+    scope: CornerScope,
+  ): void {
+    this.#writer.setCornerRadius(pointId, radius, ids, scope);
   }
 
   /**

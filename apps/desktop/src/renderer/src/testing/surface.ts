@@ -167,6 +167,28 @@ export interface DrawnOutlineIds {
   readonly open: number | null;
 }
 
+/** The corner-radius dot the Select tool shows inside a selected corner. */
+export interface CornerWidgetRead {
+  /** Where the dot sits, in glyph-local units. */
+  readonly position: Point2D;
+  /** The corner's radius now; zero while it is sharp. */
+  readonly radius: number;
+  /** The largest radius the corner's edges allow. */
+  readonly maxRadius: number;
+}
+
+/**
+ * The corner dot as a glyph was shown for the first time, as {@link EditorTestSurface.openGlyphReadingCornerDot} reads it.
+ * The test surface cannot observe whether the engine has loaded the glyph, so this proves only that
+ * the dot is the same in the turn the glyph is shown as once the editor settled.
+ */
+export interface ColdCornerDot {
+  /** The dot read in the turn the glyph was shown, before the editor settled; null when none showed. */
+  readonly dot: CornerWidgetRead | null;
+  /** The dot once the editor settled, without any further action. */
+  readonly settled: CornerWidgetRead | null;
+}
+
 // The read types tests see beyond {@link EditorReads}'s. Each aliases the
 // `@shift/runtime` (or app reader) type agents read; tests import these,
 // never the runtime or `agent/`.
@@ -245,6 +267,8 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
    * {@link releaseAt} carry it on.
    */
   holdDragFrom(from: Point2D, to: Point2D, modifiers?: Modifiers): void;
+  /** Moves the pointer, still held down, to glyph-local `to`. */
+  moveHeldTo(to: Point2D, modifiers?: Modifiers): void;
   /** Drags point `id` by `by` in glyph units, as the pointer does, and waits for the edit. */
   dragPoint(id: PointId, by: Point2D, modifiers?: Modifiers): Promise<void>;
   /** Starts dragging point `id` by `by` and holds it before release, so the edit is only previewed. */
@@ -549,6 +573,16 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   outlineBounds(): Promise<Bounds | null>;
   /** The open glyph's authored layer at the source named `source`, as agents read it. */
   layerAt(source: string): Promise<SourceLayer>;
+  /**
+   * Moves points of the open glyph's authored layer at `source` to `moves`' positions, as another
+   * writer sharing the workspace would: outside the editor's own gesture, so a gesture in flight
+   * sees the change arrive. Waits for the edit, and rejects when the editor refuses it. Test-only:
+   * no user moves points this way.
+   */
+  movePointsFromElsewhere(
+    source: string,
+    moves: readonly { readonly id: PointId; readonly position: Point2D }[],
+  ): Promise<void>;
   /** The open glyph as it draws at `location`, interpolated between sources; null when it cannot be resolved there. */
   glyphAt(location: AxisLocation): Promise<GlyphAtLocation | null>;
   /** The glyph named `name`: its identity and the layer each source holds; null when the font has none. */
@@ -608,6 +642,11 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   kerningTool(): KerningToolState | null;
   /** The open glyph's outline as the canvas draws it now, a gesture's uncommitted preview included. */
   drawnOutline(): Outline;
+  /**
+   * The open glyph's outline in the source named `source`, as the canvas
+   * draws that layer now, a gesture's uncommitted preview included. Test-only.
+   */
+  drawnOutlineAt(source: string): Outline;
   /** The point handles the canvas draws on the open glyph, with how each is styled. */
   drawnHandles(): readonly CanvasHandle[];
   /** The source and instance outlines the canvas draws around the open glyph, in drawing order. */
@@ -704,6 +743,14 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   targetAt(position: Point2D): string;
   /** How near, in the open glyph's units, the pointer must come to hit something. Test-only: not agent data. */
   hitDistance(): number;
+  /** The Select tool's corner-radius dot; null when it shows none. Test-only. */
+  cornerWidget(): CornerWidgetRead | null;
+  /**
+   * Shows glyph `name` with point `pointIndex` of its first contour selected, both in one turn, and
+   * reads the corner dot in that turn, before the editor settles, then again once it has. It does not
+   * show the engine unloaded. Test-only.
+   */
+  openGlyphReadingCornerDot(name: string, pointIndex: number): Promise<ColdCornerDot>;
   /** How many canvas units one screen pixel spans at the current zoom. Test-only. */
   pixelSize(): number;
   /** The zoom level. Test-only: not agent data. */

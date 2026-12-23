@@ -18,6 +18,7 @@ import type {
   LayerId,
   LayerRead,
   Location,
+  PointId,
   WorkspaceDocumentState,
   WorkspaceSnapshot,
   GlyphName,
@@ -39,6 +40,7 @@ import type {
 } from "../lib/wasm/engine";
 import type {
   ConditionValue,
+  CornerRead,
   Counterparts,
   FeatureSubstitution,
   EditLocation,
@@ -279,22 +281,29 @@ export interface FontEngine {
   preload(glyphIds: readonly GlyphId[]): void;
 
   /**
-   * The `target` layer's ids for `ids` in `reference`, two layers of
-   * `glyphId`, as shift-font matches them (`LayerMatch::counterparts`),
-   * unsaved edits included. Loads the glyph first if the engine has not:
-   * loading changes no answer a reader holds, so it bumps no revision.
+   * The `target` layer's ids for `ids` in `reference`, two layers of one glyph,
+   * as shift-font matches them (`LayerMatch::counterparts`), unsaved edits
+   * included. A pure read, safe in a computed: it loads nothing, so the glyph
+   * must be loaded first ({@link SessionEngine.preload}).
    *
    * @returns null when the layers don't match completely.
-   * @throws When the engine is not open, the store's reader cannot answer, or
+   * @throws When the engine is not open, the glyph is not loaded, or
    * the engine cannot match the layers (`CounterpartsReadError`: an unknown
    * layer, layers of two glyphs, or an id `reference` lacks).
    */
-  counterparts(
-    glyphId: GlyphId,
-    reference: LayerId,
-    target: LayerId,
-    ids: Counterparts,
-  ): Counterparts | null;
+  counterparts(reference: LayerId, target: LayerId, ids: Counterparts): Counterparts | null;
+
+  /**
+   * The drawings an edit of the corner at `point` in `reference` reaches, each
+   * with that corner's point there, or why the corner cannot be edited across
+   * them (shift-font's `Font::corner_targets`), unsaved edits included. A pure
+   * read, safe in a computed: it loads nothing, so the glyph must be loaded
+   * first ({@link SessionEngine.preload}).
+   *
+   * @throws When the engine is not open, a drawing is not loaded, or
+   * the engine cannot read the corner (`CornerReadError`).
+   */
+  cornerTargets(layer: LayerId, point: PointId): CornerRead;
 
   /**
    * The features the engine's shaper font defines, in tag order, each with

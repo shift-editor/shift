@@ -469,6 +469,34 @@ impl EntityIdTransfer {
         Ok(())
     }
 
+    /// Releases the ids of one version and claims those of its replacement,
+    /// both in the order the version lists them, leaving out the ids they
+    /// share at either end of it: those stay as `held` has them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::claim`] for the ids of `new` it does not leave out.
+    pub(super) fn replace(
+        &mut self,
+        old: &[GlyphEntityId],
+        new: &[GlyphEntityId],
+        held: &PersistentSet<GlyphEntityId>,
+    ) -> CoreResult<()> {
+        let front = old
+            .iter()
+            .zip(new)
+            .take_while(|(old, new)| old == new)
+            .count();
+        let back = old[front..]
+            .iter()
+            .rev()
+            .zip(new[front..].iter().rev())
+            .take_while(|(old, new)| old == new)
+            .count();
+        self.release(old[front..old.len() - back].iter().cloned());
+        self.claim(new[front..new.len() - back].iter().cloned(), held)
+    }
+
     pub(super) fn apply_to(self, ids: &mut PersistentSet<GlyphEntityId>) {
         for id in self.released.difference(&self.claimed) {
             ids.remove(id);

@@ -208,6 +208,7 @@ font_intents! {
         AddGlyphSwap,
         EditGlyphSwap,
         SetComponentCondition,
+        SetCornerRadius,
     }
 }
 
