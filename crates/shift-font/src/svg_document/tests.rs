@@ -441,6 +441,31 @@ fn a_doctype_that_cannot_be_read_is_refused_in_linear_time() {
     }
 }
 
+/// A 10,000-character entity, and one that repeats it ten times.
+fn large_entity_chain() -> String {
+    let big = "a".repeat(10_000);
+    format!("<!ENTITY a \"{big}\"> <!ENTITY b \"{}\">", "&a;".repeat(10))
+}
+
+/// Eleven entities, each repeating the one before it ten times.
+fn entity_bomb_of_eleven_levels() -> String {
+    let names: Vec<char> = ('a'..='k').collect();
+    let declare = |position: usize, name: &char| match position.checked_sub(1) {
+        Some(below) => {
+            let repeated = names
+                .get(below)
+                .map_or(String::new(), |c| format!("&{c};").repeat(10));
+            format!("<!ENTITY {name} \"{repeated}\"> ")
+        }
+        None => format!("<!ENTITY {name} \"aaaaaaaaaa\"> "),
+    };
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| declare(i, name))
+        .collect()
+}
+
 #[test]
 fn an_entity_value_that_could_change_the_markup_is_a_typed_error() {
     let nested = r#"<!ENTITY a "x"> <!ENTITY b "&a;&a;">"#;
@@ -452,6 +477,11 @@ fn an_entity_value_that_could_change_the_markup_is_a_typed_error() {
     let cases = [
         (nested.to_owned(), "<desc>&b;</desc>"),
         (bomb, "<desc>&c;</desc>"),
+        (
+            large_entity_chain(),
+            "<desc>&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;</desc>",
+        ),
+        (entity_bomb_of_eleven_levels(), "<desc>&k;</desc>"),
         (
             r#"<!ENTITY q '"'>"#.to_owned(),
             r#"<rect id="&q;" width="1" height="1"/>"#,
@@ -641,6 +671,109 @@ fn even_odd_contours_that_coincide_cancel_by_parity() {
 }
 
 #[test]
+fn an_outline_drawn_three_times_by_even_odd_survives_once_counter_clockwise() {
+    let imported = svg_contours(
+        r#"<svg><path fill-rule="evenodd" d="M0 0H100V100H0Z M100 0V100H0V0Z M0 0H100V100H0Z"/></svg>"#,
+    );
+
+    assert_eq!(point_counts(&imported.contours), [4]);
+    assert_eq!(runs_counter_clockwise(&imported), [true]);
+}
+
+/// A point of the drawn path data and whether the SVG fills it.
+type Probe = (f64, f64, bool);
+
+/// Whether the nonzero fill covers `(x, y)` of the path data `d`, drawn as
+/// the SVG did.
+fn drawn_filled(d: &str, x: f64, y: f64) -> bool {
+    BezPath::from_svg(d)
+        .unwrap()
+        .winding(kurbo::Point::new(x, y))
+        != 0
+}
+
+/// Whether the nonzero fill of the import covers the point that `(x, y)` of
+/// `d` is fitted to.
+fn imported_filled(d: &str, imported: &SvgImport, x: f64, y: f64) -> bool {
+    let drawn = BezPath::from_svg(d).unwrap().bounding_box();
+    let scale = EM / drawn.width().max(drawn.height());
+    let point = kurbo::Point::new((x - drawn.x0) * scale, (drawn.y1 - y) * scale);
+    let mut path = BezPath::new();
+    for contour in &imported.contours {
+        path.extend(BezPath::from(contour));
+    }
+    path.winding(point) != 0
+}
+
+/// Path data and the points to probe, each with whether the SVG fills it.
+const FILL_CASES: [(&str, &[Probe]); 7] = [
+    // Crossing contours drawn the other way cancel where they overlap.
+    (
+        "M0 0H100V100H0Z M50 50V150H150V50Z",
+        &[
+            (25.0, 25.0, true),
+            (75.0, 75.0, false),
+            (125.0, 125.0, true),
+        ],
+    ),
+    // The same outline drawn both ways cancels altogether.
+    (
+        "M0 0H100V100H0Z M0 0V100H100V0Z M200 0H250V50H200Z",
+        &[(50.0, 50.0, false), (225.0, 25.0, true)],
+    ),
+    // Outer contours apart from each other, and a shape beside them.
+    (
+        "M0 0H100V100H0Z M200 0V50H250V0Z M205 5H245V45H205Z",
+        &[
+            (50.0, 50.0, true),
+            (202.0, 25.0, true),
+            (225.0, 25.0, false),
+        ],
+    ),
+    // A hole drawn the other way.
+    (
+        "M0,0 V100 H100 V0 Z M25,25 H75 V75 H25 Z",
+        &[(10.0, 10.0, true), (50.0, 50.0, false)],
+    ),
+    // A contour inside another and drawn the same way is no hole.
+    (
+        "M0 0H100V100H0Z M25 25H75V75H25Z",
+        &[(10.0, 10.0, true), (50.0, 50.0, true)],
+    ),
+    // Outer contours that only touch.
+    (
+        "M0 0H100V100H0Z M100 0V100H200V0Z",
+        &[(50.0, 50.0, true), (150.0, 50.0, true)],
+    ),
+    // A hole in a group that also overlaps a contour drawn the other way.
+    (
+        "M0 0H100V100H0Z M25 25V75H75V25Z M80 80V180H180V80Z",
+        &[
+            (10.0, 10.0, true),
+            (50.0, 50.0, false),
+            (90.0, 90.0, false),
+            (150.0, 150.0, true),
+        ],
+    ),
+];
+
+#[test]
+fn a_nonzero_shape_fills_what_the_svg_filled() {
+    for (d, probes) in FILL_CASES {
+        let imported = svg_contours(&format!(r#"<svg><path d="{d}"/></svg>"#));
+
+        for (x, y, filled) in probes {
+            assert_eq!(drawn_filled(d, *x, *y), *filled, "drawn: {d} at {x},{y}");
+            assert_eq!(
+                imported_filled(d, &imported, *x, *y),
+                *filled,
+                "imported: {d} at {x},{y}"
+            );
+        }
+    }
+}
+
+#[test]
 fn nonzero_shapes_keep_their_own_holes_and_face_their_outer_contours_one_way() {
     let cases = [
         // Drawn clockwise on screen, which is counter-clockwise once y flips,
@@ -667,8 +800,6 @@ fn nonzero_shapes_keep_their_own_holes_and_face_their_outer_contours_one_way() {
             "M0 0H100V100H0Z M25 25H75V75H25Z M200 0V50H250V0Z M205 5V45H245V5Z",
             vec![true, true, true, true],
         ),
-        // Outer contours that cross are each outer.
-        ("M0 0H100V100H0Z M50 50V150H150V50Z", vec![true, true]),
     ];
 
     for (path, expected) in cases {
@@ -681,19 +812,25 @@ fn nonzero_shapes_keep_their_own_holes_and_face_their_outer_contours_one_way() {
 #[test]
 fn overlapping_shapes_never_cancel_whatever_their_rules_or_directions() {
     let cases = [
-        r#"<rect width="100" height="100"/><path fill-rule="evenodd" d="M0 0H100V100H0Z"/>"#,
-        r#"<path d="M0 0H100V100H0Z"/><path d="M0 0V100H100V0Z"/>"#,
+        (
+            r#"<rect width="100" height="100"/><path fill-rule="evenodd" d="M0 0H100V100H0Z"/>"#,
+            vec![true, true],
+        ),
+        (
+            r#"<path d="M0 0H100V100H0Z"/><path d="M0 0V100H100V0Z"/>"#,
+            vec![true, true],
+        ),
         // A shape whose outer contours run both ways, over a rect.
-        r#"<path d="M0 0H100V100H0Z M200 0V50H250V0Z"/><rect x="200" width="50" height="50"/>"#,
+        (
+            r#"<path d="M0 0H100V100H0Z M200 0V50H250V0Z"/><rect x="200" width="50" height="50"/>"#,
+            vec![true, true, true],
+        ),
     ];
 
-    for svg in cases {
+    for (svg, expected) in cases {
         let imported = svg_contours(&format!("<svg>{svg}</svg>"));
 
-        assert!(
-            runs_counter_clockwise(&imported).iter().all(|ccw| *ccw),
-            "{svg}"
-        );
+        assert_eq!(runs_counter_clockwise(&imported), expected, "{svg}");
     }
 }
 

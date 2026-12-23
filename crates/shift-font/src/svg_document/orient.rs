@@ -155,41 +155,68 @@ impl Ring {
     }
 }
 
-/// How the closed contours of one shape nest: for each, how many others
-/// contain it, and the largest of them.
+/// How deep each closed contour of one shape nests: how many others contain
+/// it.
 struct Nesting {
     depths: Vec<usize>,
-    outermost: Vec<usize>,
 }
 
 impl Nesting {
     fn of(rings: &[Ring], budget: &mut Budget) -> Result<Self, SvgDocumentError> {
         let mut depths = Vec::with_capacity(rings.len());
-        let mut outermost = Vec::with_capacity(rings.len());
         for (position, ring) in rings.iter().enumerate() {
             let mut depth = 0;
-            let mut largest = position;
-            let mut largest_area = 0.0_f64;
             if ring.has_area() {
                 for (other, outer) in rings.iter().enumerate() {
                     let candidate = other != position
                         && outer.has_area()
                         && outer.bounds.contains_rect(ring.bounds);
-                    if !candidate || !budget.nests_in(&ring.outline, &outer.outline)? {
-                        continue;
-                    }
-                    depth += 1;
-                    if largest == position || outer.area.abs() > largest_area {
-                        largest = other;
-                        largest_area = outer.area.abs();
+                    if candidate && budget.nests_in(&ring.outline, &outer.outline)? {
+                        depth += 1;
                     }
                 }
             }
             depths.push(depth);
-            outermost.push(largest);
         }
-        Ok(Self { depths, outermost })
+        Ok(Self { depths })
     }
+}
+
+/// Whether two bounding boxes share more than an edge or a corner.
+fn overlap(left: Rect, right: Rect) -> bool {
+    left.x0 < right.x1 && right.x0 < left.x1 && left.y0 < right.y1 && right.y0 < left.y1
+}
+
+/// The closed contours of one shape grouped by bounding boxes that overlap,
+/// transitively: `component[i]` is the first ring of the group ring `i`
+/// belongs to. Rings without an inside stay alone.
+fn components(rings: &[Ring], budget: &mut Budget) -> Result<Vec<usize>, SvgDocumentError> {
+    budget.spend_work(rings.len().saturating_mul(rings.len()))?;
+    let mut component: Vec<usize> = (0..rings.len()).collect();
+    for (position, ring) in rings.iter().enumerate() {
+        if !ring.has_area() {
+            continue;
+        }
+        for (other, candidate) in rings.iter().enumerate().skip(position + 1) {
+            if !candidate.has_area() || !overlap(ring.bounds, candidate.bounds) {
+                continue;
+            }
+            let (Some(&kept), Some(&merged)) = (component.get(position), component.get(other))
+            else {
+                continue;
+            };
+            if kept == merged {
+                continue;
+            }
+            let (low, high) = (kept.min(merged), kept.max(merged));
+            for member in &mut component {
+                if *member == high {
+                    *member = low;
+                }
+            }
+        }
+    }
+    Ok(component)
 }
 
 /// The closed contours of one shape as rings, for nesting; at most
@@ -252,13 +279,19 @@ pub(super) fn orient_even_odd(
     Ok(())
 }
 
-/// Turns a nonzero shape so every outer contour runs counter-clockwise, each
-/// together with everything nested in it, so the holes and islands of one
-/// outer keep their direction against it and separate shapes never cancel
-/// where they overlap.
+/// Turns a nonzero shape so each group of interacting contours runs
+/// counter-clockwise, and separate shapes never cancel where they overlap.
+///
+/// Contours whose bounding boxes overlap, transitively, form a group. A group
+/// is turned as a whole when its largest contour runs clockwise, so what
+/// happens inside it is kept: holes and islands keep their direction against
+/// their outer contour, and overlapping or coincident contours of opposite
+/// directions still cancel as the SVG drew them. Groups that only touch or
+/// do not meet are turned apart.
 ///
 /// A shape whose contours already all run one way is turned as a whole, with
-/// no comparisons. Contours that cross each other are each an outer contour.
+/// no comparisons. A group that runs both ways can still cancel against
+/// another element drawn over it, which is not resolved.
 pub(super) fn orient_nonzero(
     contours: &mut [Contour],
     budget: &mut Budget,
@@ -277,11 +310,17 @@ pub(super) fn orient_nonzero(
     }
 
     let rings = rings_of(contours, budget)?;
-    let nesting = Nesting::of(&rings, budget)?;
-    let reversals = nesting
-        .outermost
+    let component = components(&rings, budget)?;
+    let mut largest: HashMap<usize, &Ring> = HashMap::new();
+    for (ring, group) in rings.iter().zip(&component) {
+        let current = largest.entry(*group).or_insert(ring);
+        if ring.area.abs() > current.area.abs() {
+            *current = ring;
+        }
+    }
+    let reversals = component
         .iter()
-        .map(|outer| rings.get(*outer).is_some_and(|ring| ring.area < 0.0));
+        .map(|group| largest.get(group).is_some_and(|ring| ring.area < 0.0));
     reverse_closed(contours, reversals);
     Ok(())
 }
