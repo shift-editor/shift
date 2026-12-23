@@ -64,7 +64,7 @@ pub struct SvgPathData {
 
 #[cfg(feature = "engine")]
 mod exports {
-    use shift_font::svg_document::{SvgDocumentError, contours_from_svg_document};
+    use shift_font::svg_document::{Completeness, SvgDocumentError, contours_from_svg_document};
     use shift_font::svg_path::contours_from_svg_path;
     use shift_font::{Contour, Point};
     use wasm_bindgen::prelude::wasm_bindgen;
@@ -93,7 +93,7 @@ mod exports {
             let imported = contours_from_svg_document(&document.text(), units_per_em)?;
             Ok(SvgDocumentContours {
                 contours: imported.contours.iter().map(ContourPoints::of).collect(),
-                skipped: imported.skipped,
+                skipped: imported.completeness == Completeness::Partial,
             })
         }
     }
