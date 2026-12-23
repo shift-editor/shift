@@ -7,6 +7,7 @@
 //! artwork to a font's em: one uniform scale, y up, the artwork's left edge
 //! at x = 0 and its bottom edge at y = 0.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -51,13 +52,13 @@ const FLATTEN_TOLERANCE: f64 = 0.25;
 /// How near a point must be to an edge to lie on it, in font units.
 const ON_EDGE: f64 = 1e-6;
 
-/// The longest entity name a reference is looked up by, in bytes.
+/// The longest entity name a reference is read by, in bytes.
 const MAX_ENTITY_NAME: usize = 256;
 
 /// The most distinct class and property pairs the style sheets may declare.
 const MAX_CLASS_RULES: usize = 100_000;
 
-/// The most text that entity references may expand to, in bytes.
+/// The most text a document's entity references may add, in bytes.
 const MAX_ENTITY_EXPANSION: usize = 1024 * 1024;
 
 /// The control offset of a cubic that draws a quarter circle, as a fraction
@@ -85,6 +86,9 @@ pub enum SvgDocumentError {
 
     #[error("the SVG is not well-formed XML: {0}")]
     Xml(#[from] roxmltree::Error),
+
+    #[error("the SVG's DOCTYPE cannot be read")]
+    Doctype,
 
     #[error("the SVG nests deeper than {MAX_DEPTH} elements")]
     TooDeep,
@@ -159,7 +163,9 @@ pub enum SvgDocumentError {
 /// cannot be read, for a document that draws nothing or only content that
 /// is skipped, for even-odd shapes too complex to orient, for coordinates that
 /// overflow, and for artwork with no width and no height. Nothing is
-/// fetched, so an external entity or a stylesheet link is never followed.
+/// fetched, so an external entity or a stylesheet link is never followed, and
+/// entity declarations in a DOCTYPE are read and substituted here, not by the
+/// XML parser, under a fixed budget.
 pub fn contours_from_svg_document(
     text: &str,
     units_per_em: f64,
@@ -171,21 +177,19 @@ pub fn contours_from_svg_document(
         return Err(SvgDocumentError::TooLarge);
     }
 
-    if entity_expansion(text) > MAX_ENTITY_EXPANSION {
-        return Err(SvgDocumentError::TooLarge);
-    }
-
+    let text = resolve_entities(text)?;
     let wrapped;
     let source = if text.contains("<svg") {
-        text
+        &*text
     } else {
         wrapped = format!("<svg>{text}</svg>");
         &wrapped
     };
     let options = ParsingOptions {
-        allow_dtd: true,
+        // The DOCTYPE is gone by now; one the above did not find is refused.
+        allow_dtd: false,
         nodes_limit: MAX_NODES,
-        // Nothing is fetched: an external entity is left unresolved.
+        // Nothing is fetched.
         entity_resolver: None,
     };
     let document = Document::parse_with_options(source, options)?;
@@ -324,142 +328,157 @@ impl Drawing {
     }
 }
 
-/// What `text`'s entity references expand to, in bytes: each reference in
-/// the document counts the full expansion of its entity, nested entities
-/// included, so ordinary namespace entities and `&amp;` cost what they are.
+/// What a document's DOCTYPE declared that is worth reading: entities with a
+/// plain quoted value.
+type Entities<'a> = HashMap<&'a str, &'a str>;
+
+/// `text` with its DOCTYPE removed and the entities it declared substituted.
 ///
-/// It reads the text as text, not as the XML parser would, and fails closed:
-/// every `<!ENTITY` is a declaration, one this cannot read or whose name is
-/// too long counts as unbounded, an entity declared more than once counts as
-/// its largest declaration, and every reference counts wherever it sits. Text
-/// that only looks like a declaration or a reference, in a comment say, can
-/// inflate the count but never hide one.
-fn entity_expansion(text: &str) -> usize {
-    let Some(entities) = EntityTable::declared(text) else {
-        return usize::MAX;
+/// Illustrator declares namespace entities in an internal subset and uses
+/// them in `xmlns` attributes. The XML parser never sees a DTD (it refuses
+/// one), so it cannot expand anything: this reads the declarations itself,
+/// splices each reference's value in under one budget for the whole document,
+/// and leaves what it cannot read for the parser to reject. A mistake here
+/// can lose an entity or refuse a document, never expand without bound.
+/// Entities that nest, that are external or that are parameters are not
+/// substituted, so a reference to one is an error.
+fn resolve_entities(text: &str) -> Result<Cow<'_, str>, SvgDocumentError> {
+    let Some(start) = find_doctype(text) else {
+        return Ok(Cow::Borrowed(text));
     };
-    if entities.values.is_empty() {
-        return 0;
-    }
+    let (entities, end) = read_doctype(text, start)?;
 
-    let mut total = 0usize;
-    let mut sizes = HashMap::new();
-    let mut rest = 0;
-    while let Some(offset) = text[rest..].find('&') {
-        let start = rest + offset;
-        rest = start + 1;
-        // A declared name is short, so a reference is looked for only that far.
-        let window = &text.as_bytes()[rest..text.len().min(rest + MAX_ENTITY_NAME + 1)];
-        let Some(end) = window.iter().position(|&byte| byte == b';') else {
-            continue;
-        };
-        let Some(name) = text.get(rest..rest + end) else {
-            continue;
-        };
-        if let Some(size) = entities.expansion(name, 0, &mut sizes) {
-            total = total.saturating_add(size);
-        }
-        if total > MAX_ENTITY_EXPANSION {
-            return total;
-        }
-    }
-    total
-}
+    let mut resolved = String::with_capacity(text.len());
+    resolved.push_str(&text[..start]);
+    let mut expanded = 0usize;
+    let mut rest = &text[end..];
+    while let Some(at) = rest.find('&') {
+        resolved.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
 
-/// The entities a document declares, with where each declaration sits.
-struct EntityTable<'a> {
-    /// Every value declared for a name, in document order.
-    values: HashMap<&'a str, Vec<&'a str>>,
-}
-
-impl<'a> EntityTable<'a> {
-    /// The declarations in `text`; `None` when one cannot be read.
-    fn declared(text: &'a str) -> Option<Self> {
-        let mut table = Self {
-            values: HashMap::new(),
-        };
-        let mut rest = 0;
-        while let Some(offset) = text[rest..].find("<!ENTITY") {
-            let start = rest + offset;
-            let after = start + "<!ENTITY".len();
-            // The next search starts inside this one: a declaration that only
-            // looks like one cannot swallow the real ones after it.
+        // A reference's name is short, so the `;` is looked for only that far.
+        let window = &after.as_bytes()[..after.len().min(MAX_ENTITY_NAME + 1)];
+        let name = window
+            .iter()
+            .position(|&byte| byte == b';')
+            .and_then(|end| after.get(..end));
+        let value = name
+            .filter(|name| !is_predefined_reference(name))
+            .and_then(|name| entities.get(name));
+        let (Some(name), Some(value)) = (name, value) else {
+            resolved.push('&');
             rest = after;
-            let (name, value, _) = Self::declaration(text, after)?;
-            table.values.entry(name).or_default().push(value);
+            continue;
+        };
+
+        expanded = expanded.saturating_add(value.len());
+        if expanded > MAX_ENTITY_EXPANSION {
+            return Err(SvgDocumentError::TooLarge);
         }
-        Some(table)
+        resolved.push_str(value);
+        rest = &after[name.len() + 1..];
     }
+    resolved.push_str(rest);
+    Ok(Cow::Owned(resolved))
+}
 
-    /// The name, value and end of the declaration whose body starts at
-    /// `from`. The end is the first `>` outside quotes. An external entity
-    /// has no value here.
-    fn declaration(text: &'a str, from: usize) -> Option<(&'a str, &'a str, usize)> {
-        let body = text[from..].trim_start();
-        let body = body.strip_prefix('%').map_or(body, str::trim_start);
-        let name_end = body.find(char::is_whitespace)?;
-        let name = &body[..name_end];
-        if name.len() > MAX_ENTITY_NAME {
-            return None;
+/// Whether `name` is a character reference or one of XML's five entities,
+/// which a DOCTYPE cannot redefine.
+fn is_predefined_reference(name: &str) -> bool {
+    name.starts_with('#') || matches!(name, "amp" | "lt" | "gt" | "quot" | "apos")
+}
+
+fn is_xml_space(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\r' | '\n')
+}
+
+/// Where the DOCTYPE starts: the first thing in the prolog after any
+/// comments and processing instructions. `None` when there is none.
+fn find_doctype(text: &str) -> Option<usize> {
+    let mut at = 0;
+    loop {
+        let rest = text[at..].trim_start_matches(|c| c == '\u{feff}' || is_xml_space(c));
+        at = text.len() - rest.len();
+        if rest.starts_with("<!--") {
+            at += rest.find("-->")? + 3;
+        } else if rest.starts_with("<?") {
+            at += rest.find("?>")? + 2;
+        } else {
+            return rest.starts_with("<!DOCTYPE").then_some(at);
         }
-        let after_name = text.len() - body.len() + name_end;
+    }
+}
 
-        let mut value = "";
-        let mut quote = None;
-        for (offset, character) in text[after_name..].char_indices() {
-            match (quote, character) {
-                (None, '"' | '\'') => {
-                    quote = Some(character);
-                    if value.is_empty() {
-                        let begin = after_name + offset + 1;
-                        let close = text[begin..].find(character)?;
-                        value = &text[begin..begin + close];
-                    }
+/// The entities declared by the DOCTYPE at `start`, and where it ends. The
+/// first declaration of a name is the one that counts, as in XML.
+fn read_doctype(text: &str, start: usize) -> Result<(Entities<'_>, usize), SvgDocumentError> {
+    let unreadable = || SvgDocumentError::Doctype;
+    let mut entities = Entities::new();
+    let mut in_subset = false;
+    let mut at = start + "<!DOCTYPE".len();
+
+    while let Some(character) = text[at..].chars().next() {
+        let rest = &text[at..];
+        match character {
+            '"' | '\'' => at += 2 + rest[1..].find(character).ok_or_else(unreadable)?,
+            '[' if !in_subset => {
+                in_subset = true;
+                at += 1;
+            }
+            ']' if in_subset => {
+                in_subset = false;
+                at += 1;
+            }
+            '>' if !in_subset => return Ok((entities, at + 1)),
+            '<' if in_subset && rest.starts_with("<!--") => {
+                at += rest.find("-->").ok_or_else(unreadable)? + 3;
+            }
+            '<' if in_subset && rest.starts_with("<?") => {
+                at += rest.find("?>").ok_or_else(unreadable)? + 2;
+            }
+            '<' if in_subset && rest.starts_with("<!ENTITY") => {
+                let (declaration, length) = entity_declaration(rest).ok_or_else(unreadable)?;
+                if let Some((name, value)) = declaration {
+                    entities.entry(name).or_insert(value);
                 }
-                (Some(open), character) if open == character => quote = None,
-                (None, '>') => return Some((name, value, after_name + offset + 1)),
-                _ => {}
+                at += length;
             }
+            _ => at += character.len_utf8(),
         }
-        None
     }
+    Err(unreadable())
+}
 
-    /// The bytes `&name;` expands to, the largest of its declarations; `None`
-    /// when `name` is not declared here. Nesting too deep counts as
-    /// unbounded.
-    fn expansion(
-        &self,
-        name: &'a str,
-        depth: usize,
-        sizes: &mut HashMap<&'a str, usize>,
-    ) -> Option<usize> {
-        let (&name, declarations) = self.values.get_key_value(name)?;
-        if let Some(&size) = sizes.get(name) {
-            return Some(size);
-        }
-        if depth > 16 {
-            return Some(usize::MAX);
-        }
-
-        let mut largest = 0usize;
-        for value in declarations {
-            let mut size = 0usize;
-            let mut rest = *value;
-            while let Some(at) = rest.find('&') {
-                size = size.saturating_add(at);
-                rest = &rest[at + 1..];
-                let Some(end) = rest.find(';') else {
-                    break;
-                };
-                let inner = self.expansion(&rest[..end], depth + 1, sizes).unwrap_or(1);
-                size = size.saturating_add(inner);
-                rest = &rest[end + 1..];
+/// The name and quoted value of the declaration `<!ENTITY ...>` at the start
+/// of `rest`, and its length. The declaration is `None` for a parameter or
+/// external entity. `None` overall when it never ends.
+fn entity_declaration(rest: &str) -> Option<(Option<(&str, &str)>, usize)> {
+    let mut quote = None;
+    let mut length = None;
+    for (offset, character) in rest.char_indices() {
+        match (quote, character) {
+            (None, '"' | '\'') => quote = Some(character),
+            (Some(open), character) if open == character => quote = None,
+            (None, '>') => {
+                length = Some(offset + 1);
+                break;
             }
-            largest = largest.max(size.saturating_add(rest.len()));
+            _ => {}
         }
-        sizes.insert(name, largest);
-        Some(largest)
     }
+    let length = length?;
+
+    let body = rest["<!ENTITY".len()..length - 1].trim_start_matches(is_xml_space);
+    let declaration = body
+        .split_once(is_xml_space)
+        .filter(|(name, _)| !name.starts_with('%'))
+        .and_then(|(name, after)| {
+            let after = after.trim_start_matches(is_xml_space);
+            let open = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let inner = &after[1..];
+            Some((name, &inner[..inner.find(open)?]))
+        });
+    Some((declaration, length))
 }
 
 fn in_svg_namespace(node: Node) -> bool {
@@ -1369,20 +1388,38 @@ mod tests {
     }
 
     #[test]
-    fn an_entity_with_a_very_long_name_is_refused() {
-        let name = "n".repeat(300);
+    fn a_doctype_that_repeats_an_unfinished_declaration_stays_linear() {
         let svg = format!(
-            "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY {name} \"x\"> ]><svg><rect width=\"1\" height=\"1\"/></svg>"
+            "<?xml version=\"1.0\"?><!DOCTYPE svg [ {} ]><svg><rect width=\"1\" height=\"1\"/></svg>",
+            "<!ENTITY a ".repeat(100_000),
         );
 
-        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
+        assert!(matches!(fail(&svg), SvgDocumentError::Doctype));
+    }
+
+    #[test]
+    fn a_reference_to_an_entity_inside_a_value_is_an_error_not_an_expansion() {
+        let svg = r#"<?xml version="1.0"?><!DOCTYPE svg [ <!ENTITY a "x"> <!ENTITY b "&a;&a;"> ]><svg><desc>&b;</desc><rect width="1" height="1"/></svg>"#;
+
+        assert!(matches!(fail(svg), SvgDocumentError::Xml(_)));
+    }
+
+    #[test]
+    fn a_doctype_cannot_redefine_the_predefined_entities() {
+        let big = "a".repeat(2_000_000);
+        let svg = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY amp \"{big}\"> ]><svg><desc>{}</desc><rect width=\"1\" height=\"1\"/></svg>",
+            "&amp;".repeat(50),
+        );
+
+        assert_eq!(on_curve_count(&import(&svg).contours), [4]);
     }
 
     #[test]
     fn an_entity_declaration_that_cannot_be_read_is_refused() {
         let svg = "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY a \"unterminated> ]><svg><rect width=\"1\" height=\"1\"/></svg>";
 
-        assert!(matches!(fail(svg), SvgDocumentError::TooLarge));
+        assert!(matches!(fail(svg), SvgDocumentError::Doctype));
     }
 
     #[test]
@@ -1407,14 +1444,14 @@ mod tests {
     }
 
     #[test]
-    fn nested_entities_count_their_full_expansion() {
+    fn nested_entities_are_not_expanded() {
         let big = "a".repeat(10_000);
         let svg = format!(
             r#"<?xml version="1.0"?><!DOCTYPE svg [ <!ENTITY a "{big}"> <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"> ]><svg><desc>{}</desc><rect width="1" height="1"/></svg>"#,
             "&b;".repeat(20),
         );
 
-        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
+        assert!(matches!(fail(&svg), SvgDocumentError::Xml(_)));
     }
 
     #[test]
