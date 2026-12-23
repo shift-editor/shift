@@ -33,9 +33,11 @@ import { ShiftEditorChrome } from "@shift-editor/sdk/ui";
 import "@shift-editor/sdk/style.css";
 
 const clipboard: SystemClipboard = {
-  availableFormats: async () => (await navigator.clipboard.read()).flatMap((item) => item.types),
   readText: () => navigator.clipboard.readText(),
   writeText: (value) => navigator.clipboard.writeText(value),
+  // Optional: lists what is on the clipboard, so a paste of HTML alone can say
+  // so. Without it, text paste works as before.
+  availableFormats: async () => (await navigator.clipboard.read()).flatMap((item) => item.types),
 };
 
 export function FontEditor({ source }: { source: MemoryFontSource }) {

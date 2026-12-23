@@ -1287,7 +1287,7 @@ export interface PasteNotice {
 }
 
 // @public
-export type PasteNoticeKind = "html-only" | "unsupported" | "invalid-svg" | "partial";
+export type PasteNoticeKind = "html-only" | "unsupported" | "invalid-svg" | "partial" | "no-destination";
 
 // @public
 export interface ResolvedComponent {
@@ -1631,7 +1631,7 @@ export type SourceSelector = {
 
 // @public
 export interface SystemClipboard {
-    availableFormats(): Promise<readonly string[]>;
+    availableFormats?(): Promise<readonly string[]>;
     // (undocumented)
     readText(): Promise<string>;
     // (undocumented)

@@ -55,6 +55,11 @@ export class Clipboard {
   #pasteCount = 0;
   /** The external content last pasted, and how many times, so a repeat steps. */
   #external: { key: string; count: number } | null = null;
+  /**
+   * What the clipboard held the last time it was read or written. Content
+   * that differs from it starts over, whether or not it could be pasted.
+   */
+  #observed: string | null = null;
 
   constructor(system: SystemClipboard) {
     this.#system = system;
@@ -92,7 +97,9 @@ export class Clipboard {
         },
       };
 
-      await this.#system.writeText(JSON.stringify(payload));
+      const text = JSON.stringify(payload);
+      this.#observed = text;
+      await this.#system.writeText(text);
 
       return true;
     } catch {
@@ -112,10 +119,10 @@ export class Clipboard {
    * @param context - Where the content is going, which importers fit it to.
    */
   async read(context: ImportContext): Promise<ClipboardReadResult> {
-    const system = await this.#readSystem();
-    if (!system) return this.#lastCopy();
+    const text = await this.#readText();
+    if (text === null) return this.#lastCopy();
 
-    const { text, formats } = system;
+    this.#observe(text);
     const native = tryDeserialize(text);
     if (native) return this.#shiftContent(native, text);
 
@@ -147,15 +154,27 @@ export class Clipboard {
     const offeredTypes = offers.map((offer) => offer.mimeType);
     if (unreadable) return this.#unsupported(offeredTypes, "invalid-svg");
     if (text.trim().length > 0) return this.#unsupported(offeredTypes, "unsupported");
+
+    // The text cannot decide the outcome, so what else is offered does.
+    const formats = await this.#listFormats();
+    this.#observe(`formats:${formats.join(",")}`);
     if (formats.length === 0) return { kind: "empty" };
 
     const reason = formats.includes("text/html") ? "html-only" : "unsupported";
     return this.#unsupported(formats, reason);
   }
 
+  /**
+   * Says that content was read but there was no drawing to put it in, so
+   * nothing was inserted and the next paste lands where this one would have.
+   */
+  reportNoDestination(): void {
+    this.#noticeCell.set({ kind: "no-destination" });
+  }
+
   #unsupported(
     offeredTypes: readonly string[],
-    reason: Exclude<PasteNoticeKind, "partial">,
+    reason: Exclude<PasteNoticeKind, "partial" | "no-destination">,
   ): ClipboardReadResult {
     this.#noticeCell.set({ kind: reason });
     return { kind: "unsupported", offeredTypes, reason };
@@ -181,18 +200,37 @@ export class Clipboard {
   resetPasteOffset(): void {
     this.#pasteCount = 0;
     this.#external = null;
+    this.#observed = null;
   }
 
-  async #readSystem(): Promise<{ text: string; formats: readonly string[] } | null> {
+  /** The clipboard's text; null when it could not be read. */
+  async #readText(): Promise<string | null> {
     try {
-      const [text, formats] = await Promise.all([
-        this.#system.readText(),
-        this.#system.availableFormats(),
-      ]);
-      return { text, formats };
+      return await this.#system.readText();
     } catch {
       return null;
     }
+  }
+
+  /**
+   * The formats the clipboard offers; none when the host cannot list them,
+   * which leaves text paste as it was.
+   */
+  async #listFormats(): Promise<readonly string[]> {
+    try {
+      return (await this.#system.availableFormats?.()) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Starts the paste offsets over when the clipboard holds something other than last time. */
+  #observe(key: string): void {
+    if (key === this.#observed) return;
+
+    this.#observed = key;
+    this.#pasteCount = 0;
+    this.#external = null;
   }
 
   /** This session's last copy, for a clipboard that could not be read. */

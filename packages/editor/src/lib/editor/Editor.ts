@@ -278,6 +278,8 @@ export class Editor {
   readonly #swapLoadEffect: Effect;
 
   #clipboard: Clipboard;
+  /** Settles when the latest paste has finished, so the next one waits its turn. */
+  #lastPaste: Promise<void> = Promise.resolve();
 
   #events: EventEmitter;
 
@@ -2977,6 +2979,21 @@ export class Editor {
    * @returns `true` when content was inserted, otherwise `false`.
    */
   public async paste(): Promise<boolean> {
+    // Each paste reads, inserts and confirms before the next reads, so two
+    // at once cannot land on the same offset.
+    const previous = this.#lastPaste;
+    const finished = Promise.withResolvers<void>();
+    this.#lastPaste = finished.promise;
+
+    await previous;
+    try {
+      return await this.#pasteOnce();
+    } finally {
+      finished.resolve();
+    }
+  }
+
+  async #pasteOnce(): Promise<boolean> {
     const result = await this.#clipboard.read({ unitsPerEm: this.font.metrics.unitsPerEm });
 
     switch (result.kind) {
@@ -2989,7 +3006,10 @@ export class Editor {
           this.setActiveTool("select");
           return true;
         });
-        if (!inserted) return false;
+        if (!inserted) {
+          this.#clipboard.reportNoDestination();
+          return false;
+        }
 
         this.#clipboard.confirmPaste(result);
         await this.font.editCoordinator.settled();

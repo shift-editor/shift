@@ -18,7 +18,6 @@ const source = interASource();
 
 let clipboardText = "";
 const clipboard = {
-  availableFormats: () => Promise.resolve(clipboardText ? ["text/plain"] : []),
   readText: () => Promise.resolve(clipboardText),
   writeText: (value: string) => {
     clipboardText = value;

@@ -7,11 +7,27 @@ const CONTEXT: ImportContext = { unitsPerEm: 1000 };
 /** A handwritten fixture: one square. */
 const SQUARE_SVG = '<svg><rect width="10" height="10"/></svg>';
 
+/** A host written before formats could be listed: text only. */
+class TextOnlyClipboard implements SystemClipboard {
+  text = "";
+
+  async writeText(text: string): Promise<void> {
+    this.text = text;
+  }
+
+  async readText(): Promise<string> {
+    return this.text;
+  }
+}
+
 class MemoryClipboard implements SystemClipboard {
   text = "";
   html = false;
+  listingFails = false;
 
   async availableFormats(): Promise<readonly string[]> {
+    if (this.listingFails) throw new Error("no formats");
+
     const text = this.text.length > 0 ? ["text/plain"] : [];
     return this.html ? [...text, "text/html"] : text;
   }
@@ -152,6 +168,44 @@ describe("Clipboard", () => {
     expect(clipboard.noticeCell.peek()).not.toBe(first);
   });
 
+  it("keeps the SVG it read when the formats cannot be listed", async () => {
+    await clipboard.write(content());
+    system.text = SQUARE_SVG;
+    system.listingFails = true;
+
+    const result = await clipboard.read(CONTEXT);
+
+    expect(result).toMatchObject({ kind: "content", source: "svg" });
+  });
+
+  it("says nothing for an empty clipboard whose formats cannot be listed", async () => {
+    system.listingFails = true;
+
+    expect(await clipboard.read(CONTEXT)).toEqual({ kind: "empty" });
+    expect(clipboard.noticeCell.peek()).toBeNull();
+  });
+
+  it("pastes text through a host that cannot list formats", async () => {
+    const textOnly = new TextOnlyClipboard();
+    const bare = new Clipboard(textOnly);
+    textOnly.text = SQUARE_SVG;
+
+    expect(await bare.read(CONTEXT)).toMatchObject({ kind: "content", source: "svg" });
+
+    textOnly.text = "";
+    expect(await bare.read(CONTEXT)).toEqual({ kind: "empty" });
+  });
+
+  it("says no drawing was open for content it could not insert", async () => {
+    system.text = SQUARE_SVG;
+    const result = (await clipboard.read(CONTEXT)) as ClipboardContent;
+
+    clipboard.reportNoDestination();
+
+    expect(clipboard.noticeCell.peek()).toEqual({ kind: "no-destination" });
+    expect(((await clipboard.read(CONTEXT)) as ClipboardContent).offset).toEqual(result.offset);
+  });
+
   describe("paste offsets", () => {
     const pastedContent = async (): Promise<ClipboardContent> => {
       const result = await clipboard.read(CONTEXT);
@@ -206,6 +260,26 @@ describe("Clipboard", () => {
       system.text = SQUARE_SVG.replace("10", "20");
 
       expect((await pastedContent()).offset).toEqual({ x: 0, y: 0 });
+    });
+
+    it.each([
+      ["unsupported text", (system: MemoryClipboard) => (system.text = "just words")],
+      ["HTML alone", (system: MemoryClipboard) => ((system.text = ""), (system.html = true))],
+    ])("starts again after %s was on the clipboard in between", async (_name, interlude) => {
+      system.text = SQUARE_SVG;
+      const first = (await clipboard.read(CONTEXT)) as ClipboardContent;
+      clipboard.confirmPaste(first);
+      expect(((await clipboard.read(CONTEXT)) as ClipboardContent).offset).toEqual({
+        x: 20,
+        y: -20,
+      });
+
+      interlude(system);
+      expect((await clipboard.read(CONTEXT)).kind).toBe("unsupported");
+      system.text = SQUARE_SVG;
+      system.html = false;
+
+      expect(((await clipboard.read(CONTEXT)) as ClipboardContent).offset).toEqual(first.offset);
     });
 
     it("does not step external content on a paste that was never confirmed", async () => {

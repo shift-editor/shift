@@ -20,10 +20,6 @@ export class MemoryClipboard implements SystemClipboard {
   readText(): Promise<string> {
     return Promise.resolve(this.#value);
   }
-
-  availableFormats(): Promise<readonly string[]> {
-    return Promise.resolve(this.#value.length > 0 ? ["text/plain"] : []);
-  }
 }
 
 /** What a new font's intents build on: the one source it starts with. */

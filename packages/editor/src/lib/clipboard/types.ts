@@ -68,8 +68,16 @@ export type ClipboardSource = "shift" | "svg" | "fontra" | "glyphs" | "image";
  * - `invalid-svg`: it holds SVG that is malformed or draws no shape.
  * - `partial`: content came in without the text, images or symbols the SVG
  *   also held.
+ * - `no-destination`: the clipboard held content, but there was no drawing to
+ *   insert it into: no open glyph, several glyphs, or a location between
+ *   masters.
  */
-export type PasteNoticeKind = "html-only" | "unsupported" | "invalid-svg" | "partial";
+export type PasteNoticeKind =
+  | "html-only"
+  | "unsupported"
+  | "invalid-svg"
+  | "partial"
+  | "no-destination";
 
 /**
  * Something a paste has to say about what was on the clipboard. Each paste
@@ -99,7 +107,7 @@ export type ClipboardReadResult =
   | {
       kind: "unsupported";
       offeredTypes: readonly string[];
-      reason: Exclude<PasteNoticeKind, "partial">;
+      reason: Exclude<PasteNoticeKind, "partial" | "no-destination">;
     };
 
 /** What an importer needs to know about where its content is going. */
@@ -139,8 +147,12 @@ export interface ClipboardImporter {
 export interface SystemClipboard {
   writeText(text: string): Promise<void>;
   readText(): Promise<string>;
-  /** The MIME types the clipboard offers, such as `text/plain` and `text/html`; none when it is empty. */
-  availableFormats(): Promise<readonly string[]>;
+  /**
+   * The MIME types the clipboard offers, such as `text/plain` and `text/html`;
+   * none when it is empty. Optional: without it, paste reads text as before
+   * and cannot tell HTML-only content from an empty clipboard.
+   */
+  availableFormats?(): Promise<readonly string[]>;
 }
 
 /** Options controlling where pasted content is placed relative to the original. */

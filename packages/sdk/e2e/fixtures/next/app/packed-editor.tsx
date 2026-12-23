@@ -19,7 +19,6 @@ export function PackedEditor() {
       const next = await createMemoryFontSession({
         source,
         clipboard: {
-          availableFormats: () => Promise.resolve(clipboardText ? ["text/plain"] : []),
           readText: () => Promise.resolve(clipboardText),
           writeText: (value) => {
             clipboardText = value;
