@@ -51,6 +51,12 @@ const FLATTEN_TOLERANCE: f64 = 0.25;
 /// How near a point must be to an edge to lie on it, in font units.
 const ON_EDGE: f64 = 1e-6;
 
+/// The longest entity name a reference is looked up by, in bytes.
+const MAX_ENTITY_NAME: usize = 256;
+
+/// The most distinct class and property pairs the style sheets may declare.
+const MAX_CLASS_RULES: usize = 100_000;
+
 /// The most text that entity references may expand to, in bytes.
 const MAX_ENTITY_EXPANSION: usize = 1024 * 1024;
 
@@ -185,7 +191,7 @@ pub fn contours_from_svg_document(
     let document = Document::parse_with_options(source, options)?;
 
     let mut drawing = Drawing::default();
-    drawing.draw(&document, &StyleSheet::of(&document))?;
+    drawing.draw(&document, &StyleSheet::of(&document)?)?;
     drawing.fit(units_per_em)
 }
 
@@ -323,8 +329,15 @@ impl Drawing {
 /// included. References inside entity declarations count only through the
 /// entities that hold them, so ordinary namespace entities and `&amp;` cost
 /// what they are.
+///
+/// Fails closed: a declaration this cannot read counts as unbounded, and an
+/// entity declared more than once counts as its largest declaration, so text
+/// that only looks like a declaration (in a comment, say) can inflate the
+/// count but never hide one.
 fn entity_expansion(text: &str) -> usize {
-    let entities = EntityTable::declared(text);
+    let Some(entities) = EntityTable::declared(text) else {
+        return usize::MAX;
+    };
     if entities.values.is_empty() {
         return 0;
     }
@@ -335,14 +348,21 @@ fn entity_expansion(text: &str) -> usize {
     while let Some(offset) = text[rest..].find('&') {
         let start = rest + offset;
         rest = start + 1;
-        if entities.declaration_containing(start).is_some() {
+        if entities.in_declaration(start) {
             continue;
         }
-        let Some(name) = text[rest..].split(';').next() else {
-            continue;
+        let Some(end) = text[rest..].find(';') else {
+            break;
         };
-        if let Some(size) = entities.expansion(name, 0, &mut sizes) {
+        // A name is short; a far `;` belongs to something else.
+        let name = &text[rest..rest + end];
+        if name.len() <= MAX_ENTITY_NAME
+            && let Some(size) = entities.expansion(name, 0, &mut sizes)
+        {
             total = total.saturating_add(size);
+        }
+        if total > MAX_ENTITY_EXPANSION {
+            return total;
         }
     }
     total
@@ -350,62 +370,78 @@ fn entity_expansion(text: &str) -> usize {
 
 /// The entities a document declares, with where each declaration sits.
 struct EntityTable<'a> {
-    values: Vec<(&'a str, &'a str)>,
+    /// Every value declared for a name, in document order.
+    values: HashMap<&'a str, Vec<&'a str>>,
+    /// Where each declaration starts and ends, in document order.
     spans: Vec<(usize, usize)>,
 }
 
 impl<'a> EntityTable<'a> {
-    fn declared(text: &'a str) -> Self {
+    /// The declarations in `text`; `None` when one cannot be read.
+    fn declared(text: &'a str) -> Option<Self> {
         let mut table = Self {
-            values: Vec::new(),
+            values: HashMap::new(),
             spans: Vec::new(),
         };
         let mut rest = 0;
         while let Some(offset) = text[rest..].find("<!ENTITY") {
             let start = rest + offset;
             let after = start + "<!ENTITY".len();
-            let end = text[after..]
-                .find('>')
-                .map_or(text.len(), |at| after + at + 1);
+            let (name, value, end) = Self::declaration(text, after)?;
             rest = end;
             table.spans.push((start, end));
-
-            let mut words = text[after..end].trim_start().splitn(2, char::is_whitespace);
-            let (Some(name), Some(value)) = (words.next(), words.next()) else {
-                continue;
-            };
-            let value = value.trim_start();
-            let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
-                continue;
-            };
-            let inner = &value[1..];
-            let Some(close) = inner.find(quote) else {
-                continue;
-            };
-            table.values.push((name, &inner[..close]));
+            table.values.entry(name).or_default().push(value);
         }
-        table
+        Some(table)
     }
 
-    fn declaration_containing(&self, position: usize) -> Option<usize> {
+    /// The name, value and end of the declaration whose body starts at
+    /// `from`. The end is the first `>` outside quotes. An external entity
+    /// has no value here.
+    fn declaration(text: &'a str, from: usize) -> Option<(&'a str, &'a str, usize)> {
+        let body = text[from..].trim_start();
+        let body = body.strip_prefix('%').map_or(body, str::trim_start);
+        let name_end = body.find(char::is_whitespace)?;
+        let name = &body[..name_end];
+        let after_name = text.len() - body.len() + name_end;
+
+        let mut value = "";
+        let mut quote = None;
+        for (offset, character) in text[after_name..].char_indices() {
+            match (quote, character) {
+                (None, '"' | '\'') => {
+                    quote = Some(character);
+                    if value.is_empty() {
+                        let begin = after_name + offset + 1;
+                        let close = text[begin..].find(character)?;
+                        value = &text[begin..begin + close];
+                    }
+                }
+                (Some(open), character) if open == character => quote = None,
+                (None, '>') => return Some((name, value, after_name + offset + 1)),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn in_declaration(&self, position: usize) -> bool {
+        let at = self.spans.partition_point(|&(_, end)| end <= position);
         self.spans
-            .iter()
-            .position(|&(start, end)| (start..end).contains(&position))
+            .get(at)
+            .is_some_and(|&(start, _)| start <= position)
     }
 
-    /// The bytes `&name;` expands to; `None` when `name` is not declared
-    /// here. Nesting too deep counts as unbounded.
+    /// The bytes `&name;` expands to, the largest of its declarations; `None`
+    /// when `name` is not declared here. Nesting too deep counts as
+    /// unbounded.
     fn expansion(
         &self,
         name: &'a str,
         depth: usize,
         sizes: &mut HashMap<&'a str, usize>,
     ) -> Option<usize> {
-        let (name, value) = self
-            .values
-            .iter()
-            .rev()
-            .find(|(declared, _)| *declared == name)?;
+        let (&name, declarations) = self.values.get_key_value(name)?;
         if let Some(&size) = sizes.get(name) {
             return Some(size);
         }
@@ -413,21 +449,24 @@ impl<'a> EntityTable<'a> {
             return Some(usize::MAX);
         }
 
-        let mut size = 0usize;
-        let mut rest = *value;
-        while let Some(at) = rest.find('&') {
-            size = size.saturating_add(at);
-            rest = &rest[at + 1..];
-            let Some(end) = rest.find(';') else {
-                break;
-            };
-            let inner = self.expansion(&rest[..end], depth + 1, sizes).unwrap_or(1);
-            size = size.saturating_add(inner);
-            rest = &rest[end + 1..];
+        let mut largest = 0usize;
+        for value in declarations {
+            let mut size = 0usize;
+            let mut rest = *value;
+            while let Some(at) = rest.find('&') {
+                size = size.saturating_add(at);
+                rest = &rest[at + 1..];
+                let Some(end) = rest.find(';') else {
+                    break;
+                };
+                let inner = self.expansion(&rest[..end], depth + 1, sizes).unwrap_or(1);
+                size = size.saturating_add(inner);
+                rest = &rest[end + 1..];
+            }
+            largest = largest.max(size.saturating_add(rest.len()));
         }
-        let size = size.saturating_add(rest.len());
-        sizes.insert(name, size);
-        Some(size)
+        sizes.insert(name, largest);
+        Some(largest)
     }
 }
 
@@ -438,23 +477,20 @@ fn in_svg_namespace(node: Node) -> bool {
 }
 
 /// The `fill-rule` and `display` declarations of a document's local class
-/// rules, in source order.
+/// rules.
 ///
 /// Only `.name` selectors, alone or in a comma list, are read, and only
 /// these two properties; anything else in a `<style>` block is left out.
+/// Each class and property keeps the value its latest rule gave it, with that
+/// rule's place in the source.
 #[derive(Default)]
 struct StyleSheet {
-    rules: Vec<ClassRule>,
-}
-
-struct ClassRule {
-    class: String,
-    property: &'static str,
-    value: String,
+    declared: HashMap<(String, &'static str), (usize, String)>,
+    blocks: usize,
 }
 
 impl StyleSheet {
-    fn of(document: &Document) -> Self {
+    fn of(document: &Document) -> Result<Self, SvgDocumentError> {
         let mut sheet = Self::default();
         let styles = document.descendants().filter(|node| {
             node.is_element()
@@ -466,12 +502,12 @@ impl StyleSheet {
         });
         for style in styles {
             let text: String = style.children().filter_map(|child| child.text()).collect();
-            sheet.read(&text);
+            sheet.read(&text)?;
         }
-        sheet
+        Ok(sheet)
     }
 
-    fn read(&mut self, css: &str) {
+    fn read(&mut self, css: &str) -> Result<(), SvgDocumentError> {
         let mut plain = String::with_capacity(css.len());
         let mut rest = css;
         while let Some(start) = rest.find("/*") {
@@ -486,7 +522,24 @@ impl StyleSheet {
             let Some((selectors, declarations)) = block.split_once('{') else {
                 continue;
             };
-            let classes: Vec<&str> = selectors
+            self.blocks += 1;
+
+            // The last declaration of a property in a block is the one that counts.
+            let mut values: Vec<(&'static str, &str)> = Vec::new();
+            for declaration in declarations.split(';') {
+                let Some((name, value)) = declaration.split_once(':') else {
+                    continue;
+                };
+                if let Some(property) = styled_property(name.trim()) {
+                    values.retain(|(known, _)| *known != property);
+                    values.push((property, strip_important(value)));
+                }
+            }
+            if values.is_empty() {
+                continue;
+            }
+
+            let classes = selectors
                 .split(',')
                 .filter_map(|selector| selector.trim().strip_prefix('.'))
                 .filter(|name| {
@@ -494,37 +547,30 @@ impl StyleSheet {
                         && name
                             .chars()
                             .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-                })
-                .collect();
-            for declaration in declarations.split(';') {
-                let Some((name, value)) = declaration.split_once(':') else {
-                    continue;
-                };
-                let Some(property) = styled_property(name.trim()) else {
-                    continue;
-                };
-                for class in &classes {
-                    self.rules.push(ClassRule {
-                        class: (*class).to_owned(),
-                        property,
-                        value: strip_important(value).to_owned(),
-                    });
+                });
+            for class in classes {
+                for &(property, value) in &values {
+                    self.declared.insert(
+                        (class.to_owned(), property),
+                        (self.blocks, value.to_owned()),
+                    );
+                }
+                if self.declared.len() > MAX_CLASS_RULES {
+                    return Err(SvgDocumentError::TooLarge);
                 }
             }
         }
+        Ok(())
     }
 
-    /// The value the class rules give `name` on `node`; the last matching
-    /// declaration wins.
-    fn value(&self, node: Node, name: &str) -> Option<&str> {
-        let classes = node.attribute("class")?;
-        self.rules
-            .iter()
-            .rev()
-            .find(|rule| {
-                rule.property == name && classes.split_whitespace().any(|c| c == rule.class)
-            })
-            .map(|rule| rule.value.as_str())
+    /// The value the class rules give `name` on `node`; of the element's
+    /// classes, the one declared latest wins.
+    fn value(&self, node: Node, name: &'static str) -> Option<&str> {
+        node.attribute("class")?
+            .split_whitespace()
+            .filter_map(|class| self.declared.get(&(class.to_owned(), name)))
+            .max_by_key(|(order, _)| *order)
+            .map(|(_, value)| value.as_str())
     }
 }
 
@@ -544,7 +590,7 @@ fn strip_important(value: &str) -> &str {
 
 /// The value of a presentation property: the element's `style` declaration
 /// when there is one, then the document's class rules, then its attribute.
-fn property<'a>(node: Node<'a, '_>, name: &str, sheet: &'a StyleSheet) -> Option<&'a str> {
+fn property<'a>(node: Node<'a, '_>, name: &'static str, sheet: &'a StyleSheet) -> Option<&'a str> {
     let declared = node.attribute("style").and_then(|style| {
         style
             .split(';')
@@ -1306,6 +1352,45 @@ mod tests {
         );
 
         assert_eq!(on_curve_count(&import(&svg).contours), [4]);
+    }
+
+    #[test]
+    fn a_decoy_declaration_cannot_hide_a_large_entity() {
+        let big = "a".repeat(100_000);
+        let svg = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY note \"a > b\"> <!-- <!ENTITY big \"x\"> --> <!ENTITY big \"{big}\"> ]><svg><desc>{}</desc><rect width=\"1\" height=\"1\"/></svg>",
+            "&big;".repeat(200),
+        );
+
+        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
+    }
+
+    #[test]
+    fn an_entity_declaration_that_cannot_be_read_is_refused() {
+        let svg = "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY a \"unterminated> ]><svg><rect width=\"1\" height=\"1\"/></svg>";
+
+        assert!(matches!(fail(svg), SvgDocumentError::TooLarge));
+    }
+
+    #[test]
+    fn a_style_sheet_with_endless_selectors_and_declarations_stays_linear() {
+        let classes: String = (0..5_000).map(|i| format!(".c{i},")).collect();
+        let declarations = "fill-rule:evenodd;".repeat(5_000);
+        let svg = format!(
+            r#"<svg><style>{classes}.last {{ {declarations} }}</style><rect class="c1" width="1" height="1"/></svg>"#
+        );
+
+        assert_eq!(on_curve_count(&import(&svg).contours), [4]);
+    }
+
+    #[test]
+    fn a_style_sheet_that_declares_too_many_classes_is_refused() {
+        let rules: String = (0..100_001)
+            .map(|i| format!(".c{i}{{display:none}}"))
+            .collect();
+        let svg = format!(r#"<svg><style>{rules}</style><rect width="1" height="1"/></svg>"#);
+
+        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
     }
 
     #[test]
