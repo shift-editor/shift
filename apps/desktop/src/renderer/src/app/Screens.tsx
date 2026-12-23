@@ -10,6 +10,7 @@ import { FontSessionProvider } from "@/workspace/FontSessionProvider";
 import { DebugProvider } from "@/context/DebugProvider";
 import { SettingsNavigationProvider } from "@/context/SettingsNavigationProvider";
 import { GlyphCatalogProvider, HeldGlyphCatalog } from "@/context/GlyphCatalogProvider";
+import { PasteToasts } from "@/components/editor/PasteToasts";
 import { PreviewNoticeProvider } from "@/context/PreviewNoticeProvider";
 import { useDocumentViewMemory } from "@/hooks/useDocumentViewMemory";
 import { AboutScreen } from "@/views/AboutScreen";
@@ -69,18 +70,21 @@ const FontSessionScreens = () => {
         <ExportProvider>
           <SettingsNavigationProvider>
             <ShiftSessionSetup />
-            <div
-              aria-hidden={!catalogActive}
-              className={catalogActive ? undefined : "pointer-events-none fixed inset-0 z-0"}
-              inert={!catalogActive}
-            >
-              <HeldGlyphCatalog held={!catalogActive}>
-                <Home />
-              </HeldGlyphCatalog>
-            </div>
-            <div className={catalogActive ? undefined : "relative z-10"}>
-              <Outlet />
-            </div>
+            {/* One consumer for the whole font window, so a paste says why it did nothing on every screen. */}
+            <PasteToasts>
+              <div
+                aria-hidden={!catalogActive}
+                className={catalogActive ? undefined : "pointer-events-none fixed inset-0 z-0"}
+                inert={!catalogActive}
+              >
+                <HeldGlyphCatalog held={!catalogActive}>
+                  <Home />
+                </HeldGlyphCatalog>
+              </div>
+              <div className={catalogActive ? undefined : "relative z-10"}>
+                <Outlet />
+              </div>
+            </PasteToasts>
           </SettingsNavigationProvider>
         </ExportProvider>
       </PreviewNoticeProvider>

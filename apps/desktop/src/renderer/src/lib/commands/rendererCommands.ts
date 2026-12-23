@@ -64,9 +64,14 @@ export function reverseContours(editor: Editor, contourIds: Iterable<ContourId>)
  *
  * @param editor - Editor whose current selection and document state supply command context.
  * @param id - Shared command identity requested by native shell or renderer UI.
+ * @param drawingShown - Whether the drawing the scene holds is on screen, which Paste needs.
  * @returns true when the command mutates or handles current state.
  */
-export async function runRendererCommand(editor: Editor, id: EditorCommandId): Promise<boolean> {
+export async function runRendererCommand(
+  editor: Editor,
+  id: EditorCommandId,
+  drawingShown: () => boolean,
+): Promise<boolean> {
   if (TEXT_EDIT_COMMANDS.has(id)) {
     const textResult = await runFocusedTextEditCommand(id);
     if (textResult !== null) return textResult;
@@ -90,7 +95,7 @@ export async function runRendererCommand(editor: Editor, id: EditorCommandId): P
       return editor.copy();
 
     case "edit.paste":
-      return editor.paste();
+      return editor.paste(drawingShown);
 
     case "edit.deleteSelection":
       return editor.deleteSelection();

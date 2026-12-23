@@ -17,7 +17,7 @@ mod designspace;
 mod health;
 mod kerning;
 mod outline;
-mod polygon;
+pub(crate) mod polygon;
 mod roles;
 mod swaps;
 

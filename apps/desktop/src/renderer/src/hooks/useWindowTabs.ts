@@ -23,6 +23,8 @@ export interface WindowTabNavigation {
    * @returns false when only the pinned overview is shown, so the window should close instead.
    */
   readonly closeShown: () => boolean;
+  /** Whether a drawing is on screen: false while the overview's grid is shown. */
+  readonly drawingShown: () => boolean;
 }
 
 export const useWindowTabs = (): WindowTabNavigation => {
@@ -45,6 +47,7 @@ export const useWindowTabs = (): WindowTabNavigation => {
       showPage: (pageId, options) => navigation.showPage(pageId, options),
       close: (tab, shown) => navigation.close(tab, shown),
       closeShown: () => navigation.closeShown(),
+      drawingShown: () => navigation.drawingShown(),
     };
   }, [editor, navigate, tabs]);
 };

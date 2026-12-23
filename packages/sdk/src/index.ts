@@ -12,7 +12,7 @@ export type {
   MemoryToolName,
   NewMemoryFont,
 } from "@shift/editor";
-export type { SystemClipboard } from "@shift/editor/clipboard";
+export type { PasteNotice, PasteNoticeKind, SystemClipboard } from "@shift/editor/clipboard";
 export { computed, effect, useSignalState } from "@shift/editor/signals";
 export type { Signal } from "@shift/editor/signals";
 export { localPoint, scenePoint, screenPoint } from "@shift/editor/spaces";

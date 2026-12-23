@@ -7,6 +7,7 @@ export {
 export { SvgImporter } from "./importers/SvgImporter";
 export type {
   SystemClipboard,
+  ClipboardContent,
   ClipboardImporter,
   ClipboardOffer,
   ClipboardPayload,
@@ -14,6 +15,10 @@ export type {
   ClipboardSource,
   ClipboardWriteMetadata,
   ContourContent,
+  ImportContext,
+  ImportOutcome,
+  PasteNotice,
+  PasteNoticeKind,
   PasteOptions,
   PasteResult,
   PointContent,

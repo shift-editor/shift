@@ -127,7 +127,7 @@ export function createGlobalKeyDownBindings(runCommand: KeyboardCommandHandler):
           shiftKey: false,
           altKey: false,
         }),
-      run: (ctx) => ctx.editor.paste(),
+      run: (ctx) => ctx.editor.paste(ctx.drawingShown),
     },
     {
       id: "global.undo",

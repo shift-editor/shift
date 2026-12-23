@@ -11,7 +11,12 @@ describe("SvgImporter", () => {
     }
     return value;
   };
-  const requireImport = async (input: string) => requireValue(await importer.importText(input));
+  const UNITS_PER_EM = 1000;
+  const requireImport = async (input: string) => {
+    const outcome = await importer.importText(input, UNITS_PER_EM);
+    if (outcome.kind !== "content") throw new Error(`Expected content, got ${outcome.kind}`);
+    return outcome.content;
+  };
 
   describe("canImportText", () => {
     it("recognizes SVG elements", () => {
@@ -20,6 +25,11 @@ describe("SvgImporter", () => {
 
     it("recognizes path elements", () => {
       expect(importer.canImportText('<path d="M0,0 L100,100"/>')).toBe(true);
+    });
+
+    it("recognizes the shapes of a fragment", () => {
+      expect(importer.canImportText('<rect width="10" height="10"/>')).toBe(true);
+      expect(importer.canImportText('<g><circle r="4"/></g>')).toBe(true);
     });
 
     it("recognizes raw path data", () => {
@@ -116,9 +126,41 @@ describe("SvgImporter", () => {
       expect(contour1.closed).toBe(true);
     });
 
-    it("returns null for invalid input", async () => {
-      const result = await importer.importText("");
-      expect(result).toBeNull();
+    it("does not read empty text", async () => {
+      expect(await importer.importText("", UNITS_PER_EM)).toEqual({ kind: "unsupported" });
+    });
+
+    it("keeps bare path data in font units, y up, unscaled", async () => {
+      const result = await requireImport("M0,0 L10,0 L10,5 Z");
+      const points = requireValue(result.contours[0]).points;
+
+      expect(points.map(({ x, y }) => [x, y])).toEqual([
+        [0, 0],
+        [10, 0],
+        [10, 5],
+      ]);
+    });
+
+    it("reports a malformed document as invalid, never as content", async () => {
+      expect(await importer.importText("<svg><path d='M0,0 L'", UNITS_PER_EM)).toEqual({
+        kind: "invalid",
+      });
+      expect(await importer.importText("<svg></svg>", UNITS_PER_EM)).toEqual({ kind: "invalid" });
+    });
+
+    it("reports a document of only text as unsupported", async () => {
+      const outcome = await importer.importText("<svg><text>Hi</text></svg>", UNITS_PER_EM);
+
+      expect(outcome).toEqual({ kind: "unsupported" });
+    });
+
+    it("says when part of a document was skipped", async () => {
+      const outcome = await importer.importText(
+        '<svg><rect width="10" height="10"/><text>Hi</text></svg>',
+        UNITS_PER_EM,
+      );
+
+      expect(outcome).toMatchObject({ kind: "content", skipped: true });
     });
 
     it("handles smooth curves (S command)", async () => {

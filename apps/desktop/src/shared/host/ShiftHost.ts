@@ -227,6 +227,8 @@ export interface ShiftHost {
   clipboard: {
     writeText: (text: string) => Promise<void>;
     readText: () => Promise<string>;
+    /** The MIME types the clipboard offers, such as `text/plain` and `text/html`; none when it is empty. */
+    availableFormats: () => Promise<readonly string[]>;
   };
   /**
    * Synchronous, read-only access to the open workspace's stored layers, so

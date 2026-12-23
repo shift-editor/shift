@@ -229,6 +229,19 @@ export async function writeClipboardText(
   await electronApp.evaluate(({ clipboard }, value) => clipboard.writeText(value), text);
 }
 
+/** Puts `html` alone on the system clipboard from main, as Figma's plain copy does. */
+export async function writeClipboardHtml(
+  electronApp: ElectronApplication,
+  html: string,
+): Promise<void> {
+  // oxlint-disable-next-line shift/no-page-evaluate-in-specs -- reads or drives Electron main (menu, clipboard, app lifecycle, scripted dialogs), not the renderer
+  await electronApp.evaluate(
+    ({ clipboard, ClipboardItem }, value) =>
+      clipboard.write([new ClipboardItem({ "text/html": value })]),
+    html,
+  );
+}
+
 export async function applicationMenuItemEnabled(
   page: Page,
   electronApp: ElectronApplication,

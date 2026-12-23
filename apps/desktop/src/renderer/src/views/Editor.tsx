@@ -12,6 +12,7 @@ import { RightSidebar } from "@/components/editor/RightSidebar";
 import { Canvas } from "@/components/editor/Canvas";
 import { CanvasContextMenu } from "@/components/editor/CanvasContextMenu";
 import { useEditor, useFontSession } from "@/workspace/WorkspaceContext";
+import { useWindowTabs } from "@/hooks/useWindowTabs";
 import { FloatingToolbar } from "@shift/editor/ui";
 import { useOpenedGlyph } from "@/context/GlyphCatalogContext";
 import { useFocusZone, ZoneContainer } from "@/context/FocusZoneContext";
@@ -33,6 +34,10 @@ export const Editor = () => {
   // `/canvas` shows the active page with no glyph opened; `/editor/:glyphId` waits for its glyph.
   const ready = glyphIdParam === undefined || glyph !== null;
   const activeSourceId = useSignalState(editor.activeSourceIdCell);
+  const { drawingShown } = useWindowTabs();
+  // Read through a ref for the same reason as the zone: the router must outlive navigation.
+  const drawingShownRef = useRef(drawingShown);
+  drawingShownRef.current = drawingShown;
 
   const { activeZone, setZone } = useFocusZone();
   // The keyboard router outlives zone changes: rebuilding it would forget a held Space, and its
@@ -85,6 +90,7 @@ export const Editor = () => {
         canvasActive: activeZoneRef.current === "canvas" || editor.isDragging,
         activeTool: editor.tool?.id ?? null,
         editor,
+        drawingShown: () => drawingShownRef.current(),
         toolManager,
       }),
       async (commandId) => getShiftHost().commands.run(commandId),
@@ -112,6 +118,9 @@ export const Editor = () => {
     return () => {
       document.removeEventListener("keydown", keyDownHandler);
       document.removeEventListener("keyup", keyUpHandler);
+      // The pathname ref outlives this view's last render, so a paste still reading the
+      // clipboard would see the drawing as shown after navigating away.
+      keyboardRouter.dispose();
     };
   }, [editor, ready]);
 

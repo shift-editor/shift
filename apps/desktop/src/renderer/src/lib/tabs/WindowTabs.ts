@@ -562,3 +562,11 @@ export function windowLocation(pathname: string, shownPageId: NodeId | null): Wi
   if (pathname === CANVAS_PATH) return { kind: "canvas", pageId: shownPageId };
   return { kind: "glyphs" };
 }
+
+/**
+ * Whether a drawing is on screen at `location`: every location but the
+ * overview, whose grid covers the glyph it selects.
+ */
+export function showsDrawing(location: WindowLocation): boolean {
+  return location.kind !== "glyphs";
+}

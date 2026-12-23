@@ -97,6 +97,7 @@ import {
 import {
   Clipboard,
   ClipboardSelection,
+  type PasteNotice,
   type PasteOptions,
   type ShiftContent,
   type SystemClipboard,
@@ -277,6 +278,8 @@ export class Editor {
   readonly #swapLoadEffect: Effect;
 
   #clipboard: Clipboard;
+  /** Settles when the latest paste has finished, so the next one waits its turn. */
+  #lastPaste: Promise<void> = Promise.resolve();
 
   #events: EventEmitter;
 
@@ -2963,35 +2966,73 @@ export class Editor {
   }
 
   /**
-   * Reads the system clipboard and inserts supported content.
+   * What the latest paste said about the clipboard: content it could not use,
+   * or part of a document it left out. Null before any.
+   */
+  public get pasteNoticeCell(): Signal<PasteNotice | null> {
+    return this.#clipboard.noticeCell;
+  }
+
+  /**
+   * Reads the system clipboard and inserts supported content into the drawing
+   * the user sees.
    *
+   * @remarks
+   * The destination is the one drawing at the time of the call, and only while
+   * `drawingShown` says it is on screen: a glyph the overview's grid selects is
+   * drawn on a page that is not. When the destination has changed by the time
+   * the content is read, nothing is inserted, no notice is shown and the paste
+   * is not counted, so the next one lands where this one would have.
+   *
+   * @param drawingShown - Whether the glyph or page the scene draws is on screen now.
    * @returns `true` when content was inserted, otherwise `false`.
    */
-  public async paste(): Promise<boolean> {
-    const result = await this.#clipboard.read();
+  public async paste(drawingShown: () => boolean = () => true): Promise<boolean> {
+    const destination = this.#pasteDestination(drawingShown);
 
-    switch (result.kind) {
-      case "content": {
-        const inserted = this.history.capture("Paste", () => {
-          const ids = this.insertContent(result.content, {
-            offset: this.#clipboard.nextPasteOffset(),
-          });
-          if (!ids) return false;
+    // Each paste reads, inserts and confirms before the next reads, so two
+    // at once cannot land on the same offset.
+    const previous = this.#lastPaste;
+    const finished = Promise.withResolvers<void>();
+    this.#lastPaste = finished.promise;
 
-          this.selection.select(ids);
-          this.setActiveTool("select");
-          return true;
-        });
-        if (!inserted) return false;
-
-        await this.font.editCoordinator.settled();
-        return true;
-      }
-
-      case "empty":
-      case "unsupported":
-        return false;
+    await previous;
+    try {
+      return await this.#pasteOnce(destination, drawingShown);
+    } finally {
+      finished.resolve();
     }
+  }
+
+  /** The layer a paste inserts into now; null with no one drawing, or one that is not on screen. */
+  #pasteDestination(drawingShown: () => boolean): GlyphLayer | null {
+    return drawingShown() ? this.#soleActiveLayer() : null;
+  }
+
+  async #pasteOnce(destination: GlyphLayer | null, drawingShown: () => boolean): Promise<boolean> {
+    const result = await this.#clipboard.read({ unitsPerEm: this.font.metrics.unitsPerEm });
+    if (result.kind !== "content") return false;
+
+    if (this.#pasteDestination(drawingShown) !== destination) return false;
+
+    if (!destination) {
+      this.#clipboard.reportNoDestination();
+      return false;
+    }
+
+    const inserted = this.history.capture("Paste", () => {
+      const ids = this.insertContent(result.content, { offset: result.offset });
+      if (!ids) return false;
+
+      this.selection.select(ids);
+      this.setActiveTool("select");
+      return true;
+    });
+    if (!inserted) return false;
+
+    this.#clipboard.confirmPaste(result);
+    await this.font.editCoordinator.settled();
+    return true;
   }
 
   /**

@@ -354,7 +354,8 @@ export class Editor {
     // (undocumented)
     get pan(): Point2D;
     get panCell(): Signal<Point2D>;
-    paste(): Promise<boolean>;
+    paste(drawingShown?: () => boolean): Promise<boolean>;
+    get pasteNoticeCell(): Signal<PasteNotice | null>;
     // (undocumented)
     get pointerCoords(): Signal<Coordinates | null>;
     positionSelection(ids: readonly SelectableId[]): PositionSelection | null;
@@ -1280,6 +1281,15 @@ export interface OutlineBounds {
 }
 
 // @public
+export interface PasteNotice {
+    // (undocumented)
+    readonly kind: PasteNoticeKind;
+}
+
+// @public
+export type PasteNoticeKind = "html-only" | "unsupported" | "invalid-svg" | "partial" | "no-destination";
+
+// @public
 export interface ResolvedComponent {
     // (undocumented)
     baseGlyphId: GlyphId;
@@ -1621,6 +1631,7 @@ export type SourceSelector = {
 
 // @public
 export interface SystemClipboard {
+    availableFormats?(): Promise<readonly string[]>;
     // (undocumented)
     readText(): Promise<string>;
     // (undocumented)

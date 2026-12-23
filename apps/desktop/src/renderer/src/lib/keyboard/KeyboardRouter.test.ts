@@ -4,6 +4,7 @@ import type { Editor } from "@shift/editor";
 import { Polygon, type Point2D } from "@shift/geo";
 import type { PointId } from "@shift/types";
 import type { EditorTestSurface } from "@/testing/surface";
+import { useTestEditor, WEIGHT } from "@/testing/fontFixture";
 import { startTestEditor } from "@/testing/TestEditor";
 import { KeyboardRouter } from "./KeyboardRouter";
 import type { KeyContext } from "./types";
@@ -40,12 +41,17 @@ function createKeyboardEvent(options: KeyboardEventOptions = {}): KeyboardEvent 
 }
 
 /** The context the canvas hands the router, built from the editor as the editor view builds it. */
-function canvasContext(editor: Editor, canvasActive: boolean): KeyContext {
+function canvasContext(
+  editor: Editor,
+  canvasActive: boolean,
+  drawingShown: () => boolean,
+): KeyContext {
   return {
     canvasActive,
     // oxlint-disable-next-line shift/no-editor-internals-in-tests -- KeyboardRouter is the subject; its canvas context takes the active tool, as views/Editor.tsx builds it
     activeTool: editor.tool?.id ?? null,
     editor,
+    drawingShown,
     // oxlint-disable-next-line shift/no-editor-internals-in-tests -- KeyboardRouter is the subject; its canvas context takes the tool manager, as views/Editor.tsx builds it
     toolManager: editor.toolManager,
   };
@@ -82,7 +88,7 @@ describe("KeyboardRouter", () => {
     command = null;
 
     router = new KeyboardRouter(
-      () => canvasContext(editor.asEditor(), canvasActive),
+      () => canvasContext(editor.asEditor(), canvasActive, () => editor.drawingShown()),
       (id) => {
         command = id;
       },
@@ -748,5 +754,99 @@ describe("KeyboardRouter", () => {
       expect(handled).toBe(false);
       expect(editor.selectionIds()).toEqual([]);
     });
+  });
+});
+
+describe("Cmd+V while the clipboard is read", () => {
+  const SQUARE_SVG = '<svg><rect width="10" height="10"/></svg>';
+  const editor = useTestEditor();
+  const twoMasters = useTestEditor({ axes: [WEIGHT], sources: { Bold: { wght: 700 } } });
+
+  /** The router for `surface`, with the drawing it shows asked for at insertion. */
+  function routerFor(surface: EditorTestSurface): KeyboardRouter {
+    return new KeyboardRouter(
+      () => canvasContext(surface.asEditor(), true, () => surface.drawingShown()),
+      () => {},
+    );
+  }
+
+  const cmdV = () => createKeyboardEvent({ key: "v", metaKey: true });
+
+  /** The contours' extent, left, bottom, right, top. */
+  async function extentOf(surface: EditorTestSurface): Promise<number[]> {
+    const points = (await surface.outline()).flatMap((contour) => contour.points);
+    const xs = points.map((point) => point.x);
+    const ys = points.map((point) => point.y);
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  }
+
+  it("leaves the glyph alone when the overview is shown before the read finishes, and keeps the offset", async () => {
+    const router = routerFor(editor);
+    editor.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    editor.holdClipboardReads();
+    const pending = router.handleKeyDown(cmdV());
+    await editor.selectGlyphInOverview("A");
+    editor.releaseClipboardReads();
+    await pending;
+
+    await editor.openGlyph("A");
+    expect(await editor.outline()).toEqual([]);
+
+    await router.handleKeyDown(cmdV());
+    expect(await extentOf(editor)).toEqual([0, 0, 1000, 1000]);
+  });
+
+  it("gives neither glyph the paste when another glyph is opened before the read finishes", async () => {
+    const router = routerFor(editor);
+    await editor.addGlyph("B", 66);
+    await editor.openGlyph("A");
+    editor.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    editor.holdClipboardReads();
+    const pending = router.handleKeyDown(cmdV());
+    await editor.openGlyph("B");
+    editor.releaseClipboardReads();
+    await pending;
+
+    expect(await editor.outline()).toEqual([]);
+    await editor.openGlyph("A");
+    expect(await editor.outline()).toEqual([]);
+  });
+
+  it("gives neither master the paste when the master changes before the read finishes", async () => {
+    const router = routerFor(twoMasters);
+    // The fixture opens on Bold, the source it adds last.
+    twoMasters.setLocation({ wght: 400 });
+    twoMasters.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    twoMasters.holdClipboardReads();
+    const pending = router.handleKeyDown(cmdV());
+    twoMasters.setLocation({ wght: 700 });
+    twoMasters.releaseClipboardReads();
+    await pending;
+
+    expect(await twoMasters.outline()).toEqual([]);
+    twoMasters.setLocation({ wght: 400 });
+    expect(await twoMasters.outline()).toEqual([]);
+  });
+
+  it("leaves the glyph alone when the router is disposed before the read finishes, though the surface still shows it", async () => {
+    const router = routerFor(editor);
+    editor.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    editor.holdClipboardReads();
+    const pending = router.handleKeyDown(cmdV());
+    // The stale pathname ref of an unmounted Editor: the drawing still reads as shown.
+    expect(editor.drawingShown()).toBe(true);
+    router.dispose();
+    editor.releaseClipboardReads();
+    await pending;
+
+    expect(editor.drawingShown()).toBe(true);
+    expect(await editor.outline()).toEqual([]);
+
+    await routerFor(editor).handleKeyDown(cmdV());
+    expect(await extentOf(editor)).toEqual([0, 0, 1000, 1000]);
   });
 });

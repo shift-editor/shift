@@ -51,7 +51,7 @@ function windowContext(editor: EditorTestSurface, state: { hasWorkspace: boolean
           unavailable();
           return;
         }
-        void runRendererCommand(editor.asEditor(), id);
+        void runRendererCommand(editor.asEditor(), id, () => editor.drawingShown());
       },
     },
   };

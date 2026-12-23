@@ -79,6 +79,7 @@ const shiftHost: ShiftHost = {
   clipboard: {
     writeText: invoke(ipcRenderer, "clipboard.writeText"),
     readText: invoke(ipcRenderer, "clipboard.readText"),
+    availableFormats: invoke(ipcRenderer, "clipboard.availableFormats"),
   },
   layers: layerReaderHost(),
 };

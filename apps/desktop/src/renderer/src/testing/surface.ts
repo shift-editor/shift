@@ -17,6 +17,7 @@
  * lint allows it only as a call argument, for code under test that takes an
  * `Editor`.
  */
+import type { PasteNoticeKind } from "@shift/editor/clipboard";
 import type { GlyphSourceRow } from "@/types/glyphAxes";
 import type { ControlOperation } from "@/agent/AgentControl";
 import type {
@@ -290,6 +291,22 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   cut(): Promise<boolean>;
   /** Pastes the clipboard into the open glyph, as Edit › Paste does. */
   paste(): Promise<boolean>;
+  /**
+   * Pastes as the application menu does, which pastes only into a drawing on
+   * screen: nothing goes into the glyph the overview's grid selects.
+   */
+  pasteFromMenu(): Promise<boolean>;
+  /** Whether a drawing is on screen, as the window's navigation answers it. Test-only. */
+  drawingShown(): boolean;
+  /**
+   * Holds every clipboard read until {@link releaseClipboardReads}, so a test can change
+   * the screen while a paste waits for the clipboard. Test-only.
+   */
+  holdClipboardReads(): void;
+  /** Lets the clipboard reads held by {@link holdClipboardReads} go on. Test-only. */
+  releaseClipboardReads(): void;
+  /** Clicks a glyph in the font overview, which shows it on the overview's own page. */
+  selectGlyphInOverview(name: string): Promise<void>;
   /** Combines the two selected closed contours, as the sidebar's boolean buttons do. */
   combineSelectedContours(operation: "union" | "intersect" | "subtract"): Promise<boolean>;
   /** Reverses the contours the selection touches, as the canvas menu's Reverse Contour does. */
@@ -694,6 +711,13 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   toolShortcuts(): readonly ToolShortcut[];
   /** The text on the system clipboard, as another app would paste it. Test-only: not agent data. */
   clipboardText(): string;
+  /**
+   * Replaces the system clipboard with what another app copied: `text` as plain text, and
+   * whether it also offers `text/html`, as Figma's plain copy does. Test-only.
+   */
+  copyFromAnotherApp(offer: { text?: string; html?: boolean }): void;
+  /** What the latest paste said about the clipboard, as the toast shows it; null before any. Test-only. */
+  pasteNotice(): PasteNoticeKind | null;
   /** The CSS cursor the editor shows. Test-only: not agent data. */
   shownCursor(): string;
   /** The cursor the active tool asks for, by name (`move`, `bend`, `nwse-resize`). Test-only. */

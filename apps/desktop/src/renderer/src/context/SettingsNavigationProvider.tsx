@@ -16,7 +16,7 @@ import { SettingsNavigationContext, type SettingsNavigation } from "./SettingsNa
 
 export const SettingsNavigationProvider = ({ children }: { children: ReactNode }) => {
   const session = useFontSession();
-  const { closeShown } = useWindowTabs();
+  const { closeShown, drawingShown } = useWindowTabs();
   // Read when a command arrives, not when the listener was set up.
   const { pathname } = useLocation();
   const pathnameRef = useRef(pathname);
@@ -63,13 +63,14 @@ export const SettingsNavigationProvider = ({ children }: { children: ReactNode }
         }
 
         try {
-          await runRendererCommand(session.editor, id);
+          await runRendererCommand(session.editor, id, drawingShown);
         } catch (error) {
           console.error("renderer command failed", id, error);
         }
       }),
     [
       closeShown,
+      drawingShown,
       session.editor,
       session.mode,
       setExportOpen,
