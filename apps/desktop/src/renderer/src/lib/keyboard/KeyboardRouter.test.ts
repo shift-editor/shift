@@ -816,6 +816,8 @@ describe("Cmd+V while the clipboard is read", () => {
 
   it("gives neither master the paste when the master changes before the read finishes", async () => {
     const router = routerFor(twoMasters);
+    // The fixture opens on Bold, the source it adds last.
+    twoMasters.setLocation({ wght: 400 });
     twoMasters.copyFromAnotherApp({ text: SQUARE_SVG });
 
     twoMasters.holdClipboardReads();
