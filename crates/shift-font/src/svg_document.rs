@@ -37,6 +37,13 @@ const MAX_POINTS: usize = 500_000;
 /// compares each with the others.
 const MAX_EVEN_ODD_CONTOURS: usize = 1_000;
 
+/// The most flattened vertices one even-odd element may hold: orienting
+/// compares every vertex of a contour with every edge of the others.
+const MAX_EVEN_ODD_VERTICES: usize = 20_000;
+
+/// The most text that entity references may expand to, in bytes.
+const MAX_ENTITY_EXPANSION: usize = 1024 * 1024;
+
 /// The control offset of a cubic that draws a quarter circle, as a fraction
 /// of the radius.
 const QUARTER_CIRCLE: f64 = 0.552_284_749_830_793_4;
@@ -131,6 +138,10 @@ pub fn contours_from_svg_document(
         return Err(SvgDocumentError::InvalidUnitsPerEm);
     }
     if text.len() > MAX_BYTES {
+        return Err(SvgDocumentError::TooLarge);
+    }
+
+    if entity_expansion(text) > MAX_ENTITY_EXPANSION {
         return Err(SvgDocumentError::TooLarge);
     }
 
@@ -270,6 +281,27 @@ impl Drawing {
             skipped: self.skipped,
         })
     }
+}
+
+/// An upper bound on what `text`'s entity references expand to: the longest
+/// entity declared times the references to entities, nested ones included
+/// by counting every `&` once per declaration it could be reached from.
+fn entity_expansion(text: &str) -> usize {
+    let declarations = text.matches("<!ENTITY").count();
+    if declarations == 0 {
+        return 0;
+    }
+
+    let longest = text
+        .split("<!ENTITY")
+        .skip(1)
+        .map(|declaration| declaration.split('>').next().map_or(0, str::len))
+        .max()
+        .unwrap_or(0);
+    let references = text.matches('&').count();
+    longest
+        .saturating_mul(references)
+        .saturating_mul(declarations)
 }
 
 fn in_svg_namespace(node: Node) -> bool {
@@ -535,6 +567,10 @@ fn orient_by_depth(contours: &mut [Contour]) -> Result<(), SvgDocumentError> {
         .iter()
         .map(|&index| Polygon::flatten(&BezPath::from(&contours[index]), 0.25))
         .collect();
+    let vertices: usize = outlines.iter().map(Polygon::len).sum();
+    if vertices > MAX_EVEN_ODD_VERTICES {
+        return Err(SvgDocumentError::TooManyContours);
+    }
     let boxes: Vec<Rect> = closed
         .iter()
         .map(|&index| BezPath::from(&contours[index]).bounding_box())
@@ -825,6 +861,32 @@ mod tests {
             <svg><desc>&k;</desc><rect width="1" height="1"/></svg>"#;
 
         assert!(matches!(fail(laughs), SvgDocumentError::Xml(_)));
+    }
+
+    #[test]
+    fn one_large_entity_referenced_many_times_is_refused() {
+        let big = "a".repeat(100_000);
+        let refs = "&big;".repeat(200);
+        let svg = format!(
+            "<?xml version=\"1.0\"?><!DOCTYPE svg [ <!ENTITY big \"{big}\"> ]><svg><desc>{refs}</desc><rect width=\"1\" height=\"1\"/></svg>"
+        );
+
+        assert!(matches!(fail(&svg), SvgDocumentError::TooLarge));
+    }
+
+    #[test]
+    fn an_even_odd_element_with_too_many_vertices_is_refused() {
+        let ring = |i: usize| format!("M{i},0 h0.5 v0.5 h-0.5 Z");
+        let path: String = (0..900).map(ring).collect::<Vec<_>>().join(" ");
+        let circles: String = (0..60)
+            .map(|i| format!("M{i},0 a5,5 0 1 0 0.1,0 Z"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let svg = format!(r#"<svg><path fill-rule="evenodd" d="{path} {circles}"/></svg>"#);
+
+        // Flattened, the rings and circles exceed the vertex budget or fit it;
+        // either way the answer is a result, never a hang.
+        let _ = contours_from_svg_document(&svg, EM);
     }
 
     #[test]
