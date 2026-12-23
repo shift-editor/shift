@@ -2974,11 +2974,22 @@ export class Editor {
   }
 
   /**
-   * Reads the system clipboard and inserts supported content.
+   * Reads the system clipboard and inserts supported content into the drawing
+   * the user sees.
    *
+   * @remarks
+   * The destination is the one drawing at the time of the call, and only while
+   * `drawingShown` says it is on screen: a glyph the overview's grid selects is
+   * drawn on a page that is not. When the destination has changed by the time
+   * the content is read, nothing is inserted, no notice is shown and the paste
+   * is not counted, so the next one lands where this one would have.
+   *
+   * @param drawingShown - Whether the glyph or page the scene draws is on screen now.
    * @returns `true` when content was inserted, otherwise `false`.
    */
-  public async paste(): Promise<boolean> {
+  public async paste(drawingShown: () => boolean = () => true): Promise<boolean> {
+    const destination = this.#pasteDestination(drawingShown);
+
     // Each paste reads, inserts and confirms before the next reads, so two
     // at once cannot land on the same offset.
     const previous = this.#lastPaste;
@@ -2987,39 +2998,41 @@ export class Editor {
 
     await previous;
     try {
-      return await this.#pasteOnce();
+      return await this.#pasteOnce(destination, drawingShown);
     } finally {
       finished.resolve();
     }
   }
 
-  async #pasteOnce(): Promise<boolean> {
+  /** The layer a paste inserts into now; null with no one drawing, or one that is not on screen. */
+  #pasteDestination(drawingShown: () => boolean): GlyphLayer | null {
+    return drawingShown() ? this.#soleActiveLayer() : null;
+  }
+
+  async #pasteOnce(destination: GlyphLayer | null, drawingShown: () => boolean): Promise<boolean> {
     const result = await this.#clipboard.read({ unitsPerEm: this.font.metrics.unitsPerEm });
+    if (result.kind !== "content") return false;
 
-    switch (result.kind) {
-      case "content": {
-        const inserted = this.history.capture("Paste", () => {
-          const ids = this.insertContent(result.content, { offset: result.offset });
-          if (!ids) return false;
+    if (this.#pasteDestination(drawingShown) !== destination) return false;
 
-          this.selection.select(ids);
-          this.setActiveTool("select");
-          return true;
-        });
-        if (!inserted) {
-          this.#clipboard.reportNoDestination();
-          return false;
-        }
-
-        this.#clipboard.confirmPaste(result);
-        await this.font.editCoordinator.settled();
-        return true;
-      }
-
-      case "empty":
-      case "unsupported":
-        return false;
+    if (!destination) {
+      this.#clipboard.reportNoDestination();
+      return false;
     }
+
+    const inserted = this.history.capture("Paste", () => {
+      const ids = this.insertContent(result.content, { offset: result.offset });
+      if (!ids) return false;
+
+      this.selection.select(ids);
+      this.setActiveTool("select");
+      return true;
+    });
+    if (!inserted) return false;
+
+    this.#clipboard.confirmPaste(result);
+    await this.font.editCoordinator.settled();
+    return true;
   }
 
   /**

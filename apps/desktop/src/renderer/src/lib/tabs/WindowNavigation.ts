@@ -1,7 +1,7 @@
 import type { Editor } from "@shift/editor";
 import type { NodeId } from "@shift/types";
 import { CANVAS_PATH, editorPath } from "@/lib/editorRoute";
-import { windowLocation, type WindowTab, type WindowTabs } from "./WindowTabs";
+import { showsDrawing, windowLocation, type WindowTab, type WindowTabs } from "./WindowTabs";
 
 /**
  * A window's route: where it is, and how to move it.
@@ -87,6 +87,14 @@ export class WindowNavigation {
    */
   closeShownClosesWindow(): boolean {
     return this.#tabs.closeShownClosesWindow(this.#location());
+  }
+
+  /**
+   * Whether a drawing is on screen: false while the overview's grid covers the
+   * glyph it selects, so Paste and its kin leave that glyph alone.
+   */
+  drawingShown(): boolean {
+    return showsDrawing(this.#location());
   }
 
   #location() {

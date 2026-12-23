@@ -291,6 +291,13 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   cut(): Promise<boolean>;
   /** Pastes the clipboard into the open glyph, as Edit › Paste does. */
   paste(): Promise<boolean>;
+  /**
+   * Pastes as the application menu does, which pastes only into a drawing on
+   * screen: nothing goes into the glyph the overview's grid selects.
+   */
+  pasteFromMenu(): Promise<boolean>;
+  /** Clicks a glyph in the font overview, which shows it on the overview's own page. */
+  selectGlyphInOverview(name: string): Promise<void>;
   /** Combines the two selected closed contours, as the sidebar's boolean buttons do. */
   combineSelectedContours(operation: "union" | "intersect" | "subtract"): Promise<boolean>;
   /** Reverses the contours the selection touches, as the canvas menu's Reverse Contour does. */

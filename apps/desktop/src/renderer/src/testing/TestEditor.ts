@@ -46,6 +46,7 @@ import { registerBuiltInTools } from "@/lib/tools/tools";
 import { AuthoredGlyphAtlasSource } from "@/lib/graphics/backends/AuthoredGlyphAtlasSource";
 import type { GlyphAtlasPage } from "@/types/glyphAtlas";
 import { runRendererCommand } from "@/lib/commands/rendererCommands";
+import { editorPath } from "@/lib/editorRoute";
 import {
   alignSelection,
   applyBooleanSelection,
@@ -967,7 +968,22 @@ export class TestEditor extends Editor implements EditorTestSurface {
     const glyphId = this.#glyphNamed(name);
     await this.font.loadGlyph(glyphId);
     if (!this.#tabs.openGlyph(glyphId).node) throw new Error(`openGlyph could not open ${name}`);
+    this.#route.navigate(editorPath(glyphId));
     await this.settle();
+  }
+
+  async selectGlyphInOverview(name: string): Promise<void> {
+    const glyphId = this.#glyphNamed(name);
+    await this.font.loadGlyph(glyphId);
+    this.#tabs.selectGlyph(glyphId);
+    this.#tabs.showSelection();
+    this.#route.navigate("/home");
+    await this.settle();
+  }
+
+  pasteFromMenu(): Promise<boolean> {
+    const navigation = new WindowNavigation(this, this.#tabs, this.#route);
+    return runRendererCommand(this, "edit.paste", () => navigation.drawingShown());
   }
 
   setGlyphIdentity(name: string, newName: string, unicodes: readonly number[]): void {

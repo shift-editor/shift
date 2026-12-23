@@ -295,3 +295,69 @@ describe("pasting where there is no drawing to paste into", () => {
     expect(variable.pasteNotice()).toBeNull();
   });
 });
+
+describe("pasting into a drawing the user cannot see", () => {
+  it("leaves the glyph a grid selection shows alone, and keeps the offset", async () => {
+    await editor.addGlyph("B", 66);
+    editor.copyFromAnotherApp({ text: SQUARE_SVG });
+    await editor.selectGlyphInOverview("B");
+
+    expect(await editor.pasteFromMenu()).toBe(false);
+
+    expect(editor.pasteNotice()).toBe("no-destination");
+    expect(await editor.outline()).toEqual([]);
+
+    await editor.openGlyph("B");
+    expect(await editor.pasteFromMenu()).toBe(true);
+    expect(extent(await editor.outline())).toEqual([0, 0, 1000, 1000]);
+  });
+
+  it("still pastes what Shift copied into the open glyph", async () => {
+    await editor.openGlyph("A");
+    await editor.draw({
+      contours: [
+        {
+          points: [
+            [0, 0],
+            [10, 0],
+            [10, 10],
+          ],
+          closed: true,
+        },
+      ],
+    });
+    editor.selectAll();
+    await editor.copy();
+
+    expect(await editor.pasteFromMenu()).toBe(true);
+
+    expect(await editor.outline()).toHaveLength(2);
+  });
+});
+
+describe("pasting while the destination changes", () => {
+  const variable = useTestEditor({ axes: [WEIGHT] });
+
+  it("inserts nothing, says nothing and keeps the offset when it changed before the content was read", async () => {
+    variable.copyFromAnotherApp({ text: SQUARE_SVG });
+
+    const queued = [variable.paste(), variable.paste()];
+    variable.setLocation({ wght: 550 });
+
+    expect(await Promise.all(queued)).toEqual([false, false]);
+    expect(variable.pasteNotice()).toBeNull();
+
+    variable.setLocation({ wght: 400 });
+    expect(await variable.paste()).toBe(true);
+    expect(extent(await variable.outline())).toEqual([0, 0, 1000, 1000]);
+  });
+
+  it("lets the next paste through after one that was rejected", async () => {
+    variable.copyFromAnotherApp({ text: "not a drawing" });
+    expect(await variable.paste()).toBe(false);
+
+    variable.copyFromAnotherApp({ text: SQUARE_SVG });
+    expect(await variable.paste()).toBe(true);
+    expect(extent(await variable.outline())).toEqual([0, 0, 1000, 1000]);
+  });
+});
