@@ -579,6 +579,33 @@ describe("a glyph drawn in several masters", () => {
       expect(await authoredMasters()).toEqual(rounded);
     });
 
+    it("drags the dot of one point with both masters selected and unmatched, reading no other master", async () => {
+      const { corner } = await drawBothMasters();
+      // Rounding the Regular corner leaves its drawing with 7 points against the Bold one's 4.
+      await dragRadiusTo(multiMaster, 20);
+      expect(await pointCounts()).toEqual({ regular: 7, bold: 4 });
+
+      const before = await authoredMasters();
+      const topRight = before.regular[0]?.points[5];
+      if (!topRight) throw new Error("the rounded square has no sixth point");
+      multiMaster.clickSource("Bold", "toggle");
+      multiMaster.select([topRight.id]);
+      const widget = multiMaster.cornerWidget()!;
+      const to = { x: widget.position.x - 20, y: widget.position.y - 20 };
+
+      multiMaster.holdDragFrom(widget.position, to);
+
+      expect(multiMaster.toolCursor()).toBe("default");
+      expect(multiMaster.drawnOutlineAt("Bold")).toEqual(before.bold);
+
+      await multiMaster.releaseAt(to);
+
+      const after = await authoredMasters();
+      expect(after.bold).toEqual(before.bold);
+      expect(after.regular).not.toEqual(before.regular);
+      expect(await multiMaster.point(corner)).toBeNear({ x: 280, y: 100 });
+    });
+
     it("previews and commits the edited master alone, and puts it back when canceled", async () => {
       await drawBothMasters();
       const sharp = await authoredMasters();
@@ -898,7 +925,7 @@ describe("a glyph drawn in several masters", () => {
 });
 
 describe("a glyph shown for the first time", () => {
-  it("shows the dot in the turn its glyph is shown, before the editor's load effect has run, and keeps it once loaded", async () => {
+  it("shows the same dot in the turn its glyph is shown as after the editor settles", async () => {
     const opened = await startEditorWith({ file: FONTS.mutatorSans, glyph: "A" });
     try {
       opened.selectTool("select");

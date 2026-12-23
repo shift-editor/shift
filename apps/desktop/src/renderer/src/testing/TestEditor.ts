@@ -979,8 +979,8 @@ export class TestEditor extends Editor implements EditorTestSurface {
     if (!layer || !point)
       throw new Error(`${name} has no point ${pointIndex} in its first contour`);
 
-    // The scene shows the glyph and selects the point in one turn, so the dot's computed runs
-    // before the effect that loads the glyph into the engine.
+    // The scene shows the glyph and selects the point in one turn, so the dot is read before the
+    // editor settles. Whether the engine has loaded the glyph by then is not observable here.
     const read = batch(() => {
       if (!this.#tabs.openGlyph(glyphId).node) throw new Error(`could not open ${name}`);
       this.select([point.id]);

@@ -99,6 +99,8 @@ export class Select extends BaseTool<SelectState, Select> {
         return this.boundingBox.cursorForRotationCorner(state.rotate.corner);
       case "bending":
         return { type: "bend" };
+      case "rounding":
+        return { type: "default" };
     }
 
     const coords = this.editor.input.pointerCell.value;

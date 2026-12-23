@@ -177,9 +177,13 @@ export interface CornerWidgetRead {
   readonly maxRadius: number;
 }
 
-/** What the corner dot did as a glyph was shown for the first time, as {@link EditorTestSurface.openGlyphReadingCornerDot} reads it. */
+/**
+ * The corner dot as a glyph was shown for the first time, as {@link EditorTestSurface.openGlyphReadingCornerDot} reads it.
+ * The test surface cannot observe whether the engine has loaded the glyph, so this proves only that
+ * the dot is the same in the turn the glyph is shown as once the editor settled.
+ */
 export interface ColdCornerDot {
-  /** The dot read in the turn the glyph was shown, before the editor's load effects ran; null when none showed. */
+  /** The dot read in the turn the glyph was shown, before the editor settled; null when none showed. */
   readonly dot: CornerWidgetRead | null;
   /** The dot once the editor settled, without any further action. */
   readonly settled: CornerWidgetRead | null;
@@ -743,8 +747,8 @@ export interface EditorTestSurface extends EditorReads, EditorActions, FontBuild
   cornerWidget(): CornerWidgetRead | null;
   /**
    * Shows glyph `name` with point `pointIndex` of its first contour selected, both in one turn, and
-   * reads the corner dot before the editor's effects have run, as a computed evaluated first would.
-   * Test-only.
+   * reads the corner dot in that turn, before the editor settles, then again once it has. It does not
+   * show the engine unloaded. Test-only.
    */
   openGlyphReadingCornerDot(name: string, pointIndex: number): Promise<ColdCornerDot>;
   /** How many canvas units one screen pixel spans at the current zoom. Test-only. */

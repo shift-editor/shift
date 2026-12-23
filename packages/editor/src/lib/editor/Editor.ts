@@ -134,7 +134,7 @@ import type { PointerTarget } from "../../types/target";
 import type { ComponentTransformSelection } from "../../types/componentTransform";
 import type { TransformTarget } from "../../types/transformTarget";
 import type { ComponentTargets } from "../../types/componentTargets";
-import type { PositionSelection } from "../../types/positionEdit";
+import type { PositionSelection, PositionSelectionLayer } from "../../types/positionEdit";
 import type { ShiftObject } from "../../types/object";
 import type { NodeReference, ShiftEditorRecord } from "../../types/records";
 import type { GlyphNode, NodeKind, PageNode, ShiftNode } from "../../types/node";
@@ -1364,6 +1364,23 @@ export class Editor {
    * or incompletely matched selections.
    */
   public positionSelection(ids: readonly SelectableId[]): PositionSelection | null {
+    const reference = this.referencePositionSelection(ids);
+    if (!reference) return null;
+
+    return this.#multiSourceEditing.resolve(reference);
+  }
+
+  /**
+   * Resolves selected objects into the edited layer's position targets alone.
+   *
+   * @remarks
+   * Reads no other source's layer, so it is safe where a counterpart match is not needed, such as
+   * counting what is selected.
+   *
+   * @param ids - Selected object identities to normalize as one interaction.
+   * @returns The edited layer and its targets, or `null` for unsupported, mixed or inactive selections.
+   */
+  public referencePositionSelection(ids: readonly SelectableId[]): PositionSelectionLayer | null {
     const objects = this.objects(ids);
     if (objects.length === 0 || objects.length !== ids.length) return null;
 
@@ -1398,10 +1415,7 @@ export class Editor {
     const layer = this.layerForGeometry({ points, anchors });
     if (!layer || !this.isEditingLayer(layer)) return null;
 
-    return this.#multiSourceEditing.resolve({
-      layer,
-      targets: new PositionTargets([...points], [...anchors]),
-    });
+    return { layer, targets: new PositionTargets([...points], [...anchors]) };
   }
 
   #layerForPoint(pointId: PointId): GlyphLayer | null {

@@ -112,13 +112,17 @@ export class SelectBoundingBox extends CanvasItem<SelectBoundingBoxProps> {
     track(this.#editor.selection.stateCell);
     const ids =
       state.type === "brushing" ? state.selection.initialSelection : this.#editor.selection.ids;
-    const selection = this.#editor.positionSelection(ids);
-    let transformsWhole = false;
-    if (selection) {
-      const pointCount = selection.targets.points.length;
-      const anchorCount = selection.targets.anchors.length;
+    // Counted on the edited layer alone: resolving across sources reads other masters, and a lone
+    // point or anchor has no box to resolve for.
+    const reference = this.#editor.referencePositionSelection(ids);
+    if (reference) {
+      const pointCount = reference.targets.points.length;
+      const anchorCount = reference.targets.anchors.length;
       if (pointCount + anchorCount <= 1) return null;
-    } else {
+    }
+
+    let transformsWhole = false;
+    if (!this.#editor.positionSelection(ids)) {
       if (!this.#editor.transformTarget(ids)) return null;
       transformsWhole = true;
     }

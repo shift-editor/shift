@@ -21,7 +21,6 @@ const SAME_RADIUS = 1e-9;
 /** A radius gesture in flight: its edit, and the corner as the gesture began. */
 interface RadiusSession {
   readonly edit: GlyphLayerEdit;
-  readonly widget: CornerWidgetProps;
   readonly node: GlyphNode;
   readonly pointId: PointId;
   /** The drawings the gesture rounds, each with the corner's point in it; the edited layer first. */
@@ -34,8 +33,6 @@ interface RadiusSession {
   readonly pressed: Point2D;
   /** Each target's radius as the gesture began. */
   readonly originals: readonly (number | null)[];
-  /** The radius shift-font kept for the latest accepted request. */
-  radius: number;
 }
 
 /**
@@ -122,13 +119,8 @@ export class CornerRadiusDrag implements SelectBehavior {
     // corner tests pin that), and nothing but this gesture edits the layer while
     // it runs, so a null read-back is unreachable through editor input. Cancelling
     // is the safe answer if it ever happens.
-    const kept = this.#keptRadius(session);
-    if (kept === null) {
-      this.#abandon(ctx);
-      return true;
-    }
+    if (!this.#readsAsCorner(session)) this.#abandon(ctx);
 
-    session.radius = kept;
     return true;
   }
 
@@ -170,7 +162,6 @@ export class CornerRadiusDrag implements SelectBehavior {
     this.#done = ctx.onCancel(() => edit.cancel());
     this.#session = {
       edit,
-      widget,
       node: widget.node,
       pointId: widget.pointId,
       targets: rounded,
@@ -190,17 +181,18 @@ export class CornerRadiusDrag implements SelectBehavior {
       corner: widget.corner,
       pressed: ctx.editor.toLocal(widget.node, event.origin.scene),
       originals: rounded.map(acceptedRadius),
-      radius: widget.corner.radius,
     };
     ctx.setState({ type: "rounding", offset: widget.offset });
   }
 
   /**
    * The glyph's drawings the corner rounds in together, the edited layer's first, or null when
-   * shift-font refuses the corner in one of them or the editor lacks one.
+   * shift-font refuses the corner in one of them.
    *
    * @remarks
-   * A method of the gesture, not a computed, so it loads the glyph into the engine itself.
+   * A method of the gesture, not a computed, so it loads the glyph into the engine itself. Only
+   * that refusal falls back to the edited layer: a glyph, drawing or contour the editor lacks
+   * after shift-font accepted is a broken invariant and throws, before the gesture sets up anything.
    */
   #everyDrawing(
     ctx: ToolContext<SelectState, Select>,
@@ -208,8 +200,10 @@ export class CornerRadiusDrag implements SelectBehavior {
   ): readonly CornerWidgetTarget[] | null {
     const { editor } = ctx;
     const glyphId = editor.font.glyphIdForLayer(widget.layer.id);
-    const glyph = glyphId ? editor.glyphForId(glyphId) : null;
-    if (!glyphId || !glyph) return null;
+    if (!glyphId) throw new Error(`Layer ${widget.layer.id} belongs to no glyph`);
+
+    const glyph = editor.glyphForId(glyphId);
+    if (!glyph) throw new Error(`Glyph ${glyphId} of layer ${widget.layer.id} is not loaded`);
 
     editor.font.preloadLaidOut([glyphId]);
     const read = editor.font.cornerTargets(widget.layer.id, widget.pointId);
@@ -218,18 +212,22 @@ export class CornerRadiusDrag implements SelectBehavior {
     const targets: CornerWidgetTarget[] = [];
     for (const target of read) {
       const drawing = glyph.layerForId(target.layerId);
-      const contourId = drawing?.contourIdOfPoint(target.pointId) ?? null;
-      if (!drawing || !contourId) return null;
+      if (!drawing) throw new Error(`Glyph ${glyphId} has no layer ${target.layerId}`);
+
+      const contourId = drawing.contourIdOfPoint(target.pointId);
+      if (!contourId) {
+        throw new Error(`Layer ${target.layerId} has no contour for point ${target.pointId}`);
+      }
 
       targets.push({ layer: drawing, pointId: target.pointId, contourId });
     }
     return targets;
   }
 
-  /** The radius the previewed layer holds for the corner, which shift-font clamped, or null when it no longer reads as a corner. */
-  #keptRadius(session: RadiusSession): number | null {
+  /** Whether the previewed layer's corner still reads back as a fillet shift-font recognises. */
+  #readsAsCorner(session: RadiusSession): boolean {
     const [active] = session.targets;
-    return active ? acceptedRadius(active) : null;
+    return !!active && acceptedRadius(active) !== null;
   }
 
   /** Drops the gesture and its preview, for a corner shift-font no longer recognises or a drawing another change reached. */

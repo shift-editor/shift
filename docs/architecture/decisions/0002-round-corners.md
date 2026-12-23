@@ -126,10 +126,12 @@ plus two controls), which matters for interpolation across masters.
      If replaying any other edit on a changed base throws, `GlyphLayerState` shows what it
      showed before and keeps the base it had, so a cancel never restores the refused state.
    - **Loading.** `Font::corner_targets` and `counterparts` read the engine without loading
-     the glyph, so they never run in a computed: the dot reads nothing from the engine, and
-     an Alt drag loads the glyph itself (`preloadLaidOut`) in its pointer-down handler before
-     it reads the targets. The editor also loads the edited glyph in an effect
-     (`editor.loadEdited`) for the readers that need it.
+     the glyph. `corner_targets` never runs in a computed: the dot reads nothing from the
+     engine, and an Alt drag loads the glyph itself (`preloadLaidOut`) in its pointer-down
+     handler before it reads the targets. `counterparts` still runs in a computed, through the
+     select tool's bounding box once two or more points or anchors are selected, and
+     `editor.loadEdited`, the effect that loads the edited glyph, is what keeps that read
+     loaded.
    - **Staging.** Each frame copies only the target layers, edits the copies, and swaps
      them in together (`Font::replace_layers`) only when every one came out as planned,
      rather than editing a copy of the whole font. Their identities move in the index by
